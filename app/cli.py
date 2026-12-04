@@ -107,7 +107,7 @@ def reencrypt_fields(db: Session, check: bool) -> str:
             lines.append(f"{name}: {counts}" + (f" (re-encrypted {done})" if done else ""))
     stale = report.stale(active)
     if check:
-        lines.append(f"{stale} values are not on key {active}")
+        lines.append(f"every value decrypts. {stale} values are not on key {active}")
     else:
         lines.append(
             f"every value is on key {active}. Keep the older keys until the last backup "
@@ -214,7 +214,7 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("building_id", type=uuid.UUID)
     sub.add_parser("create-storage-bucket", help="the private bucket for parking-lot plans")
     p = sub.add_parser("reencrypt-fields", help="after adding a field encryption key")
-    p.add_argument("--check", action="store_true", help="only count values per key")
+    p.add_argument("--check", action="store_true", help="count per key, and check all decrypt")
     p = sub.add_parser("rehash-emails", help="after adding an email hash key")
     p.add_argument("--check", action="store_true", help="only count old hashes")
     p = sub.add_parser("gen-vapid-keys", help="Web Push keys, written into .env")

@@ -1,0 +1,76 @@
+name: Backup
+
+# The weekly encrypted dump of the production database (design 6.2, 6.5, 10.3).
+# Setup and restore: ops/backup.md. Run it by hand from the Actions tab to test the setup.
+
+on:
+  schedule:
+    - cron: "17 1 * * 0" # Sundays, 01:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backup
+  cancel-in-progress: false
+
+jobs:
+  dump:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      # The Session pooler string (port 5432, IPv4), with ?sslmode=require. A secret.
+      BACKUP_DATABASE_URL: ${{ secrets.BACKUP_DATABASE_URL }}
+      # The admin's GPG public key, armored. A variable: it is not secret.
+      BACKUP_PUBLIC_KEY: ${{ vars.BACKUP_PUBLIC_KEY }}
+      # pg_dump must be at least the server's major version.
+      PG_IMAGE: postgres:17
+    steps:
+      - name: Check the settings
+        run: |
+          if [ -z "$BACKUP_DATABASE_URL" ]; then
+            echo "::error::The BACKUP_DATABASE_URL secret is not set. See ops/backup.md."; exit 1
+          fi
+          if [ -z "$BACKUP_PUBLIC_KEY" ]; then
+            echo "::error::The BACKUP_PUBLIC_KEY variable is not set. See ops/backup.md."; exit 1
+          fi
+          if printf '%s' "$BACKUP_PUBLIC_KEY" | grep -q "PRIVATE KEY"; then
+            echo "::error::BACKUP_PUBLIC_KEY holds a private key. Delete the variable now, and make a new key pair."
+            exit 1
+          fi
+          printf '%s\n' "$BACKUP_PUBLIC_KEY" > "$RUNNER_TEMP/backup-key.asc"
+          echo "Encrypting to:"
+          gpg --show-keys --with-fingerprint "$RUNNER_TEMP/backup-key.asc"
+
+      - name: Dump and encrypt
+        id: dump
+        run: |
+          set -euo pipefail
+          stamp=$(date -u +%Y-%m-%d)
+          mkdir -p backup
+          docker pull -q "$PG_IMAGE" > /dev/null
+          # Plain data never touches the disk: pg_dump streams straight into gpg.
+          dump() {
+            local name=$1; shift
+            docker run --rm -e BACKUP_DATABASE_URL "$PG_IMAGE" \
+              sh -c 'exec pg_dump --dbname="$BACKUP_DATABASE_URL" --format=custom "$@"' pg_dump "$@" \
+            | gpg --batch --no-tty --trust-model always \
+                --recipient-file "$RUNNER_TEMP/backup-key.asc" \
+                --encrypt --output "backup/$name-$stamp.dump.gpg"
+          }
+          # The app's tables (and the Alembic version), without owners or grants.
+          dump public --schema=public --no-owner --no-privileges
+          # Supabase Auth's accounts, password hashes and 2FA, so people can still log in
+          # after a restore. Sessions are left out: everyone logs in again.
+          dump auth --data-only --table=auth.users --table=auth.identities --table=auth.mfa_factors
+          ls -l backup
+          echo "stamp=$stamp" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: db-backup-${{ steps.dump.outputs.stamp }}
+          path: backup/
+          retention-days: 56 # 8 weeks
+          compression-level: 0 # already compressed and encrypted
+          if-no-files-found: error

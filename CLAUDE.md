@@ -60,7 +60,8 @@ app/
   models/          the 15 tables (design 5.1's 14, plus rate_hits), and enums
   security/        field encryption (AES-GCM), keyrings, email hash
 migrations/        Alembic; versions/NNNN_<slug>.py
-ops/               SQL the admin runs once in Supabase (tick-schedule.sql: pg_cron)
+ops/               what the admin runs by hand: tick-schedule.sql (pg_cron, once per
+                   Supabase project), backup.md (backup setup, restore and the drill)
 vercel.json        the daily keepalive cron
 devtools/          local-only helpers: portable PostgreSQL, the license header tool
 tests/             unit tests; tests/db/ needs PostgreSQL (marker: db)
@@ -83,7 +84,7 @@ Notifications:
 - Never send from inside a transaction, and never let sending fail a request.
 - A channel without its settings is off (`get_channels()`). Tests always use `tests/fake_channels.py`.
 
-CI is `.github/workflows/ci.yml`: ruff, then pytest against PostgreSQL 17. The web repo's CI checks out this repo's `main` to check its generated API types, so an API change that alters `/api/openapi.json` needs `npm run gen:api` in the web repo.
+CI is `.github/workflows/ci.yml`: ruff, then pytest against PostgreSQL 17. `.github/workflows/backup.yml` is the weekly encrypted backup of production (`ops/backup.md`). The web repo's CI checks out this repo's `main` to check its generated API types, so an API change that alters `/api/openapi.json` needs `npm run gen:api` in the web repo.
 
 ## Conventions
 

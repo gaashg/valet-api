@@ -150,8 +150,16 @@ def test_check_counts_values_per_key(run, db: Session, keys, capsys) -> None:
     assert run("reencrypt-fields", "--check") == 0
     out = capsys.readouterr().out
     assert "profiles.email_enc: key 1: 1" in out
-    assert "0 values are not on key 1" in out
+    assert "every value decrypts. 0 values are not on key 1" in out
     assert "dana" not in out
+
+
+def test_check_fails_when_a_value_does_not_decrypt(run, db: Session, keys, capsys) -> None:
+    make_profile(db, "dana@example.org")
+    wrong = base64.b64encode(bytes(32)).decode()
+    keys(fields=f"1:{wrong}")  # the right version, the wrong key (say, after a bad restore)
+    assert run("reencrypt-fields", "--check") == 1
+    assert "does not decrypt" in capsys.readouterr().err
 
 
 # --- email hashes ------------------------------------------------------------------------

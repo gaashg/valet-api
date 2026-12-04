@@ -90,6 +90,7 @@ def _rows(db: Session, column: EncryptedColumn) -> Iterator[tuple[tuple, bytes]]
 
 def reencrypt_fields(db: Session, *, check: bool = False) -> FieldReport:
     """Re-encrypt every value that isn't on the active key. Commits every BATCH rows.
+    With ``check``, only count, and decrypt every value to prove the keys work.
 
     A row the app changed meanwhile is left alone: the app wrote it with the active key.
     """
@@ -105,7 +106,16 @@ def reencrypt_fields(db: Session, *, check: bool = False) -> FieldReport:
             except DecryptionError:
                 raise RotationError(f"{column.name}: a value is malformed") from None
             versions[version] += 1
-            if check or version == cipher.active_version:
+            if check:  # prove the keys open it (a restore drill), and change nothing
+                try:
+                    cipher.decrypt(blob, context=column.context)
+                except DecryptionError:
+                    raise RotationError(
+                        f"{column.name}: a value on key version {version} does not decrypt "
+                        "with FIELD_ENCRYPTION_KEYS"
+                    ) from None
+                continue
+            if version == cipher.active_version:
                 continue
             try:
                 fresh = cipher.reencrypt(blob, context=column.context)
