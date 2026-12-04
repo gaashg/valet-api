@@ -107,6 +107,7 @@ class FakeGoTrue:
         handler = {
             ("POST", "/admin/users"): self._admin_create,
             ("DELETE", "/admin/users/{id}"): self._admin_delete,
+            ("PUT", "/admin/users/{id}"): self._admin_update,
             ("POST", "/resend"): self._resend,
             ("POST", "/otp"): self._otp,
             ("POST", "/recover"): self._recover,
@@ -168,6 +169,20 @@ class FakeGoTrue:
         self._need_secret(request)
         self.users.pop(path.rsplit("/", 1)[1], None)
         return httpx.Response(200, json={})
+
+    def _admin_update(self, request: httpx.Request, path: str, body: dict[str, Any]):
+        self._need_secret(request)
+        user = self.users.get(path.rsplit("/", 1)[1])
+        if user is None:
+            return self._error(404, "user_not_found")
+        if "email" in body:
+            other = self.user_by_email(body["email"])
+            if other is not None and other is not user:
+                return self._error(422, "email_exists")
+            user.email = body["email"]
+        if body.get("email_confirm"):
+            user.confirmed = True
+        return httpx.Response(200, json={"id": user.id, "email": user.email})
 
     def _resend(self, _request: httpx.Request, _path: str, body: dict[str, Any]):
         user = self.user_by_email(body["email"])

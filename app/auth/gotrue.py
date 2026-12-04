@@ -125,6 +125,11 @@ class GoTrueClient:
     def admin_delete_user(self, user_id: uuid.UUID) -> None:
         self._call("DELETE", f"/admin/users/{user_id}")
 
+    def admin_set_email(self, user_id: uuid.UUID, alias: str) -> None:
+        """Change the user's address (the alias) at once. The confirmation state stays
+        as it is, and no email goes out."""
+        self._call("PUT", f"/admin/users/{user_id}", json={"email": alias})
+
     # --- emails (Supabase calls our Send Email hook) --------------------------------
 
     def send_signup_email(self, alias: str) -> None:

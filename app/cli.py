@@ -32,11 +32,13 @@ from urllib.parse import urlsplit
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
+from app.auth.gotrue import AuthServiceUnavailable, GoTrueClient, get_gotrue
 from app.config import get_settings
 from app.models import Building, Spot
 from app.notify import channels as channel_config
 from app.notify.webpush import generate_keys
-from app.services import audit
+from app.security.runtime import get_email_hasher, get_field_cipher
+from app.services import audit, rotation
 from app.services.accounts import find_profile
 from app.services.members import appoint_admin, new_join_code
 from app.storage import StorageClient, StorageUnavailable, get_storage
@@ -89,6 +91,47 @@ def revoke_system_admin(db: Session, email: str) -> str:
     profile.is_system_admin = False
     audit.record(db, action="system_admin.revoke", entity="profile", entity_id=profile.user_id)
     return f"user {profile.user_id} is no longer the system admin"
+
+
+def reencrypt_fields(db: Session, check: bool) -> str:
+    try:
+        report = rotation.reencrypt_fields(db, check=check)
+    except rotation.RotationError as error:
+        raise CliError(str(error)) from None
+    active = get_field_cipher().active_version
+    lines = []
+    for name, versions in report.versions.items():
+        if versions:
+            counts = ", ".join(f"key {v}: {n}" for v, n in sorted(versions.items()))
+            done = report.reencrypted[name]
+            lines.append(f"{name}: {counts}" + (f" (re-encrypted {done})" if done else ""))
+    stale = report.stale(active)
+    if check:
+        lines.append(f"{stale} values are not on key {active}")
+    else:
+        lines.append(
+            f"every value is on key {active}. Keep the older keys until the last backup "
+            "made with them has expired (8 weeks), then remove them"
+        )
+    return "\n".join(lines)
+
+
+def rehash_emails(db: Session, check: bool, gotrue: Callable[[], GoTrueClient]) -> str:
+    try:
+        report = rotation.rehash_emails(db, None if check else gotrue(), check=check)
+    except rotation.RotationError as error:
+        raise CliError(f"{error}. Run again to continue") from None
+    except AuthServiceUnavailable:
+        raise CliError("Supabase Auth is not answering. Run again to continue") from None
+    except RuntimeError as error:  # Supabase Auth isn't configured
+        raise CliError(str(error)) from None
+    active = get_email_hasher().active_version
+    if check:
+        return f"{report.total} accounts, {report.stale} hashed with an older key than {active}"
+    return (
+        f"{report.rehashed} of {report.total} accounts moved to key {active} "
+        f"({report.not_in_auth} had no Supabase Auth user). Remove the older keys now"
+    )
 
 
 def make_building_admin(db: Session, email: str, building_id: uuid.UUID) -> str:
@@ -170,6 +213,10 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("email")
     p.add_argument("building_id", type=uuid.UUID)
     sub.add_parser("create-storage-bucket", help="the private bucket for parking-lot plans")
+    p = sub.add_parser("reencrypt-fields", help="after adding a field encryption key")
+    p.add_argument("--check", action="store_true", help="only count values per key")
+    p = sub.add_parser("rehash-emails", help="after adding an email hash key")
+    p.add_argument("--check", action="store_true", help="only count old hashes")
     p = sub.add_parser("gen-vapid-keys", help="Web Push keys, written into .env")
     p.add_argument("--env-file", type=Path, default=Path(".env"))
     p = sub.add_parser("telegram-set-webhook", help="point the bot at this server")
@@ -187,6 +234,7 @@ def main(
     argv: Sequence[str] | None = None,
     session: Callable[[], Session] | None = None,
     storage: Callable[[], StorageClient] = get_storage,
+    gotrue: Callable[[], GoTrueClient] = get_gotrue,
 ) -> int:
     args = _parser().parse_args(argv)
     no_database: dict[str, Callable[[], str]] = {
@@ -212,6 +260,10 @@ def main(
                     message = grant_system_admin(db, args.email)
                 case "revoke-system-admin":
                     message = revoke_system_admin(db, args.email)
+                case "reencrypt-fields":
+                    message = reencrypt_fields(db, args.check)
+                case "rehash-emails":
+                    message = rehash_emails(db, args.check, gotrue)
                 case _:
                     message = make_building_admin(db, args.email, args.building_id)
             db.commit()

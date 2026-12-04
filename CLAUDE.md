@@ -32,7 +32,8 @@ app/
   main.py          FastAPI app; every route is under /api
   config.py        settings from env (.env locally); secrets have no defaults
   cli.py           setup commands (create-building, add-spots, grant-system-admin,
-                   gen-vapid-keys, telegram-set-webhook, ...)
+                   gen-vapid-keys, telegram-set-webhook, ...) and key rotation
+                   (reencrypt-fields, rehash-emails)
   strings.py       every Hebrew UI string: errors, emails, notifications, bot replies
   storage.py       Supabase Storage client for floor plans (private bucket, signed links)
   errors.py        the error model: ApiError(status, code) -> {"code", "message"}
@@ -48,7 +49,8 @@ app/
                    taken" reports; parking_requests: asking the building for spots;
                    guests: guest links, "חניתי כאן" and "פיניתי" without an account;
                    attempts: login, code and auth-email limits, counted in rate_hits;
-                   deletion: a person deleting their own account)
+                   deletion: a person deleting their own account; rotation: moving
+                   stored values onto the newest key)
   notify/          channel senders: Web Push by hand (RFC 8291/8292), the Telegram
                    bot, get_channels(); messages.py renders a notification's text
   timeslots.py     the clock (get_now, which tests replace), 10-minute slots, interval
