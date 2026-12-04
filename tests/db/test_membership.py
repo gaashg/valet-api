@@ -513,6 +513,35 @@ def test_accept_replace_invite(
     assert "invite.accept" in actions
 
 
+def test_a_replace_invite_never_removes_an_admin(
+    client: TestClient,
+    db: Session,
+    as_admin: dict[str, str],
+    resident: Profile,
+    building: Building,
+    spots: list[Spot],
+) -> None:
+    """Only the system admin replaces a building admin (design 3.1; CR-2)."""
+    other_admin = make_profile(db, "other-admin@example.org")
+    make_member(db, building, other_admin, role=MemberRole.BUILDING_ADMIN)
+    give_spot(db, spots, "12", other_admin)
+    assert code(invite(client, as_admin, "replace", ["12"])) == "SPOT_HELD_BY_ADMIN"
+
+    # Made while the holder was a resident, accepted after they became an admin.
+    tenant = make_profile(db, "tenant@example.org")
+    tenant_role = make_member(db, building, tenant)
+    give_spot(db, spots, "7", tenant)
+    token = token_of(invite(client, as_admin, "replace", ["7"]))
+    tenant_role.role = MemberRole.BUILDING_ADMIN
+    db.commit()
+    response = client.post(
+        "/api/invites/accept", json={"token": token, **CONTACT}, headers=bearer(resident.user_id)
+    )
+    assert code(response) == "SPOT_HELD_BY_ADMIN"
+    assert status_of(db, building, tenant) == MemberStatus.ACTIVE
+    assert held(db, spots, "7") == {tenant.user_id}
+
+
 def test_expired_invite(
     client: TestClient, db: Session, as_admin: dict[str, str], resident: Profile
 ) -> None:

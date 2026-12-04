@@ -155,6 +155,31 @@ def invite_link(token: str) -> str:
     return f"{get_settings().app_base_url.rstrip('/')}/invite#{token}"
 
 
+def _refuse_replacing_admins(
+    db: Session, building_id: uuid.UUID, holders: set[uuid.UUID]
+) -> None:
+    """A replace invite removes the spots' holders. Only the system admin replaces a
+    building admin (design 3.1), and nobody removes the system admin this way."""
+    if not holders:
+        return
+    admins = db.scalar(
+        sa.select(sa.func.count())
+        .select_from(Role)
+        .where(
+            Role.building_id == building_id,
+            Role.user_id.in_(holders),
+            Role.role == MemberRole.BUILDING_ADMIN,
+        )
+    )
+    system = db.scalar(
+        sa.select(sa.func.count())
+        .select_from(Profile)
+        .where(Profile.user_id.in_(holders), Profile.is_system_admin)
+    )
+    if admins or system:
+        raise ApiError(409, "SPOT_HELD_BY_ADMIN")
+
+
 def create_invite(
     db: Session,
     building: Building,
@@ -165,8 +190,10 @@ def create_invite(
 ) -> tuple[Invite, str]:
     """A one-time link, valid for a week. Returns the invite and the token (shown once)."""
     chosen = pick_spots(building_spots(db, building.id), spot_numbers)
-    if kind == InviteKind.REPLACE and not chosen:
-        raise ApiError(400, "REPLACE_NEEDS_SPOT")
+    if kind == InviteKind.REPLACE:
+        if not chosen:
+            raise ApiError(400, "REPLACE_NEEDS_SPOT")
+        _refuse_replacing_admins(db, building.id, set().union(*map(residents_of, chosen)))
     token = secrets.token_urlsafe(16)  # 128 bits
     invite = Invite(
         building_id=building.id,
@@ -229,6 +256,8 @@ def accept_invite(
         for spot in chosen:
             replaced |= residents_of(spot)
         replaced.discard(profile.user_id)
+        # Checked again here: someone may have become an admin since the invite was made.
+        _refuse_replacing_admins(db, building.id, replaced)
         for user_id in sorted(replaced):
             _leave(
                 db, building, spots, user_id, actor_id=profile.user_id, reason="replaced", now=now
