@@ -152,7 +152,7 @@ class AppointIn(BaseModel):
     responses=error_responses(401, 403, 404, 422),
 )
 def appoint_admin(
-    building_id: uuid.UUID, body: AppointIn, admin: SystemAdmin, db: DbSession
+    building_id: uuid.UUID, body: AppointIn, admin: SystemAdmin, db: DbSession, now: Now
 ) -> SystemBuildingOut:
     """Make an existing account a building admin. They join the building if they are not
     in it yet, and need two-factor login to act as admin."""
@@ -161,7 +161,7 @@ def appoint_admin(
     profile = find_profile(db, email) if email else None
     if profile is None:
         raise ApiError(404, "ACCOUNT_NOT_FOUND")
-    members.appoint_admin(db, building.id, profile.user_id, actor_id=admin.profile.user_id)
+    members.appoint_admin(db, building.id, profile.user_id, actor_id=admin.profile.user_id, now=now)
     db.commit()
     return _building_out(db, building)
 

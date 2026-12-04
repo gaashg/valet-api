@@ -11,7 +11,7 @@
 
 import logging
 import uuid
-from datetime import UTC, datetime
+from datetime import datetime
 from enum import StrEnum
 from typing import Annotated
 
@@ -120,13 +120,16 @@ def create_invite(
     admin: BuildingAdmin,
     db: DbSession,
     mailer: Annotated[Mailer, Depends(get_mailer)],
+    now: Now,
 ) -> InviteCreatedOut:
     email = None
     if body.email:
         email = clean_email(body.email)
         if email is None:
             raise ApiError(422, "INVALID_EMAIL")
-    invite, token = members.create_invite(db, admin.building, admin.user_id, body.kind, body.spots)
+    invite, token = members.create_invite(
+        db, admin.building, admin.user_id, body.kind, body.spots, now
+    )
     db.commit()
     link = members.invite_link(token)
     emailed = False
@@ -157,7 +160,7 @@ class InviteOut(BaseModel):
 
 
 @router.get("/invites", response_model=list[InviteOut], responses=ADMIN_ERRORS)
-def list_invites(admin: BuildingAdmin, db: DbSession) -> list[InviteOut]:
+def list_invites(admin: BuildingAdmin, db: DbSession, now: Now) -> list[InviteOut]:
     invites = db.scalars(
         sa.select(Invite)
         .where(Invite.building_id == admin.building.id)
@@ -170,7 +173,6 @@ def list_invites(admin: BuildingAdmin, db: DbSession) -> list[InviteOut]:
         for p in db.scalars(sa.select(Profile).where(Profile.user_id.in_(user_ids)))
     }
     spots = building_spots(db, admin.building.id)
-    now = datetime.now(UTC)
 
     def state(invite: Invite) -> InviteState:
         if invite.used_at is not None:

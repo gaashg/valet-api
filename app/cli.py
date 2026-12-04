@@ -42,6 +42,7 @@ from app.services import audit, rotation
 from app.services.accounts import find_profile
 from app.services.members import appoint_admin, new_join_code
 from app.storage import StorageClient, StorageUnavailable, get_storage
+from app.timeslots import utc_now
 
 
 class CliError(Exception):
@@ -140,7 +141,7 @@ def make_building_admin(db: Session, email: str, building_id: uuid.UUID) -> str:
         raise CliError("no account with this email; sign up first")
     if db.get(Building, building_id) is None:
         raise CliError("no such building")
-    appoint_admin(db, building_id, profile.user_id, actor_id=None)
+    appoint_admin(db, building_id, profile.user_id, actor_id=None, now=utc_now())
     return f"user {profile.user_id} is a building admin; log in with two-factor to use it"
 
 

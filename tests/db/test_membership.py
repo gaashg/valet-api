@@ -25,6 +25,7 @@ from app.models import AuditLog, Building, Invite, Profile, Role, Spot
 from app.models.enums import InviteKind, MemberRole, MemberStatus
 from app.services.members import Contact, accept_invite, hash_token
 from app.services.spots import assign, residents_of
+from app.timeslots import utc_now
 from tests.auth_helpers import bearer
 from tests.db.conftest import Clock, make_member, make_profile
 from tests.fake_mail import FakeMailer
@@ -524,6 +525,21 @@ def test_expired_invite(
     assert code(response) == "INVITE_INVALID"
 
 
+def test_invite_expiry_follows_the_app_clock(
+    client: TestClient, as_admin: dict[str, str], resident: Profile, clock: Clock
+) -> None:
+    token = token_of(invite(client, as_admin, "add", []))
+    assert client.post("/api/invites/check", json={"token": token}).status_code == 200
+    clock.now += timedelta(days=8)
+    assert code(client.post("/api/invites/check", json={"token": token})) == "INVITE_INVALID"
+    [row] = client.get("/api/admin/invites", headers=as_admin).json()
+    assert row["state"] == "expired"
+    response = client.post(
+        "/api/invites/accept", json={"token": token, **CONTACT}, headers=bearer(resident.user_id)
+    )
+    assert code(response) == "INVITE_INVALID"
+
+
 def test_invite_activates_a_pending_member_but_not_a_suspended_one(
     client: TestClient,
     db: Session,
@@ -597,7 +613,7 @@ def test_an_invite_is_used_once_under_concurrency(
             profile = session.get_one(Profile, profile_id)
             barrier.wait()
             try:
-                accept_invite(session, profile, token, Contact(**CONTACT))
+                accept_invite(session, profile, token, Contact(**CONTACT), utc_now())
                 session.commit()
                 results.append("ok")
             except ApiError as error:

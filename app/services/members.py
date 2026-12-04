@@ -17,7 +17,7 @@ import re
 import secrets
 import uuid
 from collections.abc import Iterable
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from enum import StrEnum
 from typing import Annotated
 
@@ -63,13 +63,9 @@ def set_contact(profile: Profile, contact: Contact) -> None:
     profile.phone = contact.phone
 
 
-def _now() -> datetime:
-    return datetime.now(UTC)
-
-
-def _set_status(role: Role, status: MemberStatus, now: datetime | None = None) -> None:
+def _set_status(role: Role, status: MemberStatus, now: datetime) -> None:
     role.status = status
-    role.status_changed_at = now or _now()
+    role.status_changed_at = now
 
 
 def _lock_role(db: Session, building_id: uuid.UUID, user_id: uuid.UUID) -> Role | None:
@@ -109,7 +105,12 @@ def find_building(db: Session, join_code: str) -> Building:
 
 
 def join(
-    db: Session, profile: Profile, join_code: str, spot_numbers: list[str], contact: Contact
+    db: Session,
+    profile: Profile,
+    join_code: str,
+    spot_numbers: list[str],
+    contact: Contact,
+    now: datetime,
 ) -> tuple[Role, Building]:
     """A new pending member, assigned to the spots they chose. The admin approves later.
 
@@ -125,7 +126,7 @@ def join(
         role = Role(user_id=profile.user_id, building_id=building.id)
         db.add(role)
     role.role = MemberRole.RESIDENT
-    _set_status(role, MemberStatus.PENDING)
+    _set_status(role, MemberStatus.PENDING, now)
     set_contact(profile, contact)
     for spot in chosen:
         assign(spot, profile.user_id)
@@ -138,7 +139,7 @@ def join(
         actor_id=profile.user_id,
         change={"spots": [spot.number for spot in chosen]},
     )
-    notifications.notify_admins(db, building.id, "join_request", _now())
+    notifications.notify_admins(db, building.id, "join_request", now)
     return role, building
 
 
@@ -160,6 +161,7 @@ def create_invite(
     admin_id: uuid.UUID,
     kind: InviteKind,
     spot_numbers: list[str],
+    now: datetime,
 ) -> tuple[Invite, str]:
     """A one-time link, valid for a week. Returns the invite and the token (shown once)."""
     chosen = pick_spots(building_spots(db, building.id), spot_numbers)
@@ -171,7 +173,7 @@ def create_invite(
         spot_ids=[spot.id for spot in chosen],
         kind=kind,
         token_hash=hash_token(token),
-        expires_at=_now() + timedelta(days=INVITE_DAYS),
+        expires_at=now + timedelta(days=INVITE_DAYS),
         invited_by=admin_id,
     )
     db.add(invite)
@@ -188,12 +190,12 @@ def create_invite(
     return invite, token
 
 
-def find_open_invite(db: Session, token: str, *, for_update: bool = False) -> Invite:
+def find_open_invite(db: Session, token: str, now: datetime, *, for_update: bool = False) -> Invite:
     query = sa.select(Invite).where(Invite.token_hash == hash_token(token))
     if for_update:
         query = query.with_for_update()
     invite = db.scalar(query)
-    if invite is None or invite.used_at is not None or invite.expires_at <= _now():
+    if invite is None or invite.used_at is not None or invite.expires_at <= now:
         raise ApiError(400, "INVITE_INVALID")
     return invite
 
@@ -205,7 +207,7 @@ def invite_spots(spots: Iterable[Spot], invite: Invite) -> list[Spot]:
 
 
 def accept_invite(
-    db: Session, profile: Profile, token: str, contact: Contact, now: datetime | None = None
+    db: Session, profile: Profile, token: str, contact: Contact, now: datetime
 ) -> tuple[Role, Building]:
     """The invited resident is active at once (design 7.3, item 5).
 
@@ -213,8 +215,7 @@ def accept_invite(
     building, with everything that follows (``app.services.departure``). The spots then
     have no windows, rules or future bookings left, and pass to the new resident.
     """
-    now = now or _now()
-    invite = find_open_invite(db, token, for_update=True)
+    invite = find_open_invite(db, token, now, for_update=True)
     building = db.get_one(Building, invite.building_id)
     spots = building_spots(db, building.id, for_update=True)
     chosen = invite_spots(spots, invite)
@@ -339,12 +340,11 @@ def change_status(
     admin_id: uuid.UUID,
     user_id: uuid.UUID,
     act: MemberAction,
-    now: datetime | None = None,
+    now: datetime,
 ) -> None:
     """A building admin acts on a resident. Another admin is replaced only by the system
     admin (design 3.1). An approved resident is told, in the app and by email. One who
     left is told on their own channel (design 7.3 item 8)."""
-    now = now or _now()
     if user_id == admin_id:
         raise ApiError(400, "CANNOT_CHANGE_SELF")
     spots = building_spots(db, building_id, for_update=True)
@@ -390,7 +390,12 @@ def change_status(
 
 
 def appoint_admin(
-    db: Session, building_id: uuid.UUID, user_id: uuid.UUID, *, actor_id: uuid.UUID | None
+    db: Session,
+    building_id: uuid.UUID,
+    user_id: uuid.UUID,
+    *,
+    actor_id: uuid.UUID | None,
+    now: datetime,
 ) -> Role:
     """Make the user an active building admin, joining them to the building if needed."""
     role = _lock_role(db, building_id, user_id)
@@ -399,7 +404,7 @@ def appoint_admin(
         db.add(role)
     role.role = MemberRole.BUILDING_ADMIN
     if role.status != MemberStatus.ACTIVE:
-        _set_status(role, MemberStatus.ACTIVE)
+        _set_status(role, MemberStatus.ACTIVE, now)
     db.flush()
     audit.record(
         db,

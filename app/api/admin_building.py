@@ -26,6 +26,7 @@ from app.models.enums import BLOCKING_BOOKING_STATUSES, BookingStatus, MemberSta
 from app.services import audit
 from app.services.members import new_join_code
 from app.services.settings import effective_settings, global_values, update_building_settings
+from app.timeslots import Now
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 
@@ -43,10 +44,10 @@ class DashboardOut(BaseModel):
 
 
 @router.get("/dashboard", response_model=DashboardOut, responses=ADMIN_ERRORS)
-def dashboard(admin: BuildingAdmin, db: DbSession) -> DashboardOut:
+def dashboard(admin: BuildingAdmin, db: DbSession, now: Now) -> DashboardOut:
     building = admin.building
     zone = ZoneInfo(building.timezone)
-    today = datetime.now(zone).date()
+    today = now.astimezone(zone).date()
     day = Range(
         datetime.combine(today, time(), zone), datetime.combine(today + timedelta(1), time(), zone)
     )

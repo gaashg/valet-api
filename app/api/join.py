@@ -92,7 +92,7 @@ def check_join_code(
 def join_building(body: JoinIn, caller: CurrentCaller, db: DbSession, now: Now) -> MembershipOut:
     """Join with the building code. The membership waits for the admin's approval."""
     with _counting_wrong_codes(db, caller, now):
-        role, building = members.join(db, caller.profile, body.join_code, body.spots, body)
+        role, building = members.join(db, caller.profile, body.join_code, body.spots, body, now)
     try:
         db.commit()
     except IntegrityError:  # the same user joined twice at once
@@ -104,9 +104,9 @@ def join_building(body: JoinIn, caller: CurrentCaller, db: DbSession, now: Now) 
 
 
 @router.post("/invites/check", response_model=BuildingPreviewOut, responses=error_responses(400))
-def check_invite(body: InviteTokenIn, db: DbSession) -> BuildingPreviewOut:
+def check_invite(body: InviteTokenIn, db: DbSession, now: Now) -> BuildingPreviewOut:
     """Before signup: which building and spots the invite is for. Needs no login."""
-    invite = members.find_open_invite(db, body.token)
+    invite = members.find_open_invite(db, body.token, now)
     building = db.get_one(Building, invite.building_id)
     spots = members.invite_spots(building_spots(db, building.id), invite)
     return BuildingPreviewOut(building_name=building.name, spots=spot_numbers(spots))
