@@ -1,0 +1,112 @@
+"""Profiles, building membership and registration invites (design 5.1, 6.4, 7.3)."""
+
+import uuid
+from datetime import datetime
+from typing import Any
+
+import sqlalchemy as sa
+from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.db.base import Base, now_column, str_enum, uuid_pk
+from app.db.types import EncryptedJSON, EncryptedText
+from app.models.enums import InviteKind, MemberRole, MemberStatus, NotificationChannel
+
+
+class Profile(Base):
+    """One row per Supabase Auth user. ``user_id`` is the auth user id.
+
+    There is no foreign key to ``auth.users``: the server owns this schema, and Supabase
+    owns ``auth``. Deleting a user deletes the profile in the same server operation.
+    """
+
+    __tablename__ = "profiles"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    # Empty until the resident joins a building or accepts an invite (design 7.3).
+    full_name: Mapped[str | None] = mapped_column(
+        "full_name_enc", EncryptedText("profiles.full_name")
+    )
+    phone: Mapped[str | None] = mapped_column("phone_enc", EncryptedText("profiles.phone"))
+    email: Mapped[str] = mapped_column("email_enc", EncryptedText("profiles.email"))
+    # Keyed HMAC of the normalized email, for lookup at login (app.security.email_hash).
+    email_hash: Mapped[bytes] = mapped_column(sa.LargeBinary, unique=True)
+    is_system_admin: Mapped[bool] = mapped_column(server_default=sa.false())
+    preferred_channel: Mapped[NotificationChannel] = mapped_column(
+        str_enum(NotificationChannel), server_default=NotificationChannel.PUSH.value
+    )
+    # A list with one Web Push subscription per device.
+    push_subscriptions: Mapped[list[dict[str, Any]] | None] = mapped_column(
+        "push_subscriptions_enc", EncryptedJSON("profiles.push_subscriptions")
+    )
+    telegram_chat_id: Mapped[str | None] = mapped_column(
+        "telegram_chat_id_enc", EncryptedText("profiles.telegram_chat_id")
+    )
+    # SHA-256 of the one-time token in the bot's start link, and when it expires.
+    telegram_link_hash: Mapped[bytes | None] = mapped_column(sa.LargeBinary)
+    telegram_link_expires_at: Mapped[datetime | None]
+    # Request hours, "no requests today", "your spot was booked" (on), "guest vacated" (off).
+    notification_prefs: Mapped[dict[str, Any]] = mapped_column(
+        server_default=sa.text("'{}'::jsonb")
+    )
+    theme: Mapped[str] = mapped_column(sa.String(32), server_default="toy")
+    created_at: Mapped[datetime] = now_column()
+    updated_at: Mapped[datetime] = mapped_column(
+        server_default=sa.func.now(), onupdate=sa.func.now()
+    )
+
+
+class Role(Base):
+    """Membership of a user in a building. The system admin is a profile flag, not a role."""
+
+    __tablename__ = "roles"
+    __table_args__ = (sa.UniqueConstraint("user_id", "building_id"),)
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        sa.ForeignKey("profiles.user_id", ondelete="CASCADE")
+    )
+    building_id: Mapped[uuid.UUID] = mapped_column(
+        sa.ForeignKey("buildings.id", ondelete="CASCADE"), index=True
+    )
+    role: Mapped[MemberRole] = mapped_column(
+        str_enum(MemberRole), server_default=MemberRole.RESIDENT.value
+    )
+    status: Mapped[MemberStatus] = mapped_column(
+        str_enum(MemberStatus), server_default=MemberStatus.PENDING.value
+    )
+    created_at: Mapped[datetime] = now_column()
+    status_changed_at: Mapped[datetime] = now_column()
+
+
+class Invite(Base):
+    """A one-time registration link for a new tenant or a family member (module 2).
+
+    Only the token's hash is stored. The spot ids are plain (decision 2026-12-03, open
+    issue 2).
+    """
+
+    __tablename__ = "invites"
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    building_id: Mapped[uuid.UUID] = mapped_column(
+        sa.ForeignKey("buildings.id", ondelete="CASCADE"), index=True
+    )
+    spot_ids: Mapped[list[uuid.UUID]] = mapped_column(
+        ARRAY(sa.Uuid), server_default=sa.text("'{}'::uuid[]")
+    )
+    # Replaced by spot_ids in migration 0003, no longer written. Dropped in a later release.
+    legacy_spots_enc: Mapped[bytes | None] = mapped_column(
+        "spots_enc", sa.LargeBinary, deferred=True
+    )
+    kind: Mapped[InviteKind] = mapped_column(str_enum(InviteKind))
+    token_hash: Mapped[bytes] = mapped_column(sa.LargeBinary, unique=True)
+    expires_at: Mapped[datetime]
+    invited_by: Mapped[uuid.UUID | None] = mapped_column(
+        sa.ForeignKey("profiles.user_id", ondelete="SET NULL")
+    )
+    used_at: Mapped[datetime | None]
+    used_by: Mapped[uuid.UUID | None] = mapped_column(
+        sa.ForeignKey("profiles.user_id", ondelete="SET NULL")
+    )
+    created_at: Mapped[datetime] = now_column()

@@ -1,0 +1,107 @@
+"""Settings, read from environment variables (and from .env in local development).
+
+Secrets never get defaults here. A missing secret fails at startup, not at first use.
+"""
+
+from functools import cache
+from typing import Literal
+
+from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_ENV = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+
+def normalize_database_url(url: str) -> str:
+    """Make a Supabase-style URL usable by SQLAlchemy with psycopg 3.
+
+    Supabase shows ``postgresql://...``; SQLAlchemy needs ``postgresql+psycopg://...``.
+    """
+    for prefix in ("postgresql://", "postgres://"):
+        if url.startswith(prefix):
+            return "postgresql+psycopg://" + url[len(prefix) :]
+    return url
+
+
+class DatabaseSettings(BaseSettings):
+    """The only setting migrations need, so Alembic runs without the app secrets."""
+
+    model_config = _ENV
+
+    database_url: SecretStr
+
+    @field_validator("database_url", mode="after")
+    @classmethod
+    def _normalize(cls, value: SecretStr) -> SecretStr:
+        return SecretStr(normalize_database_url(value.get_secret_value()))
+
+
+class Settings(DatabaseSettings):
+    environment: Literal["development", "test", "production"] = "development"
+
+    # Keyrings: "1:<base64 32 bytes>[,2:<base64 32 bytes>...]". The highest version is active.
+    field_encryption_keys: SecretStr
+    email_hash_keys: SecretStr
+
+    # Shared secret for internal routes (tick, keepalive), sent in a header.
+    internal_route_secret: SecretStr = Field(min_length=32)
+
+    # Where the web app lives. Links in emails point here.
+    app_base_url: str = "http://localhost:3000"
+
+    # --- Supabase Auth (design 6.4) ---------------------------------------------------
+    # Optional so that tests and local tools run without them; required in production.
+    supabase_url: str | None = None
+    supabase_secret_key: SecretStr | None = None
+    # Supabase Auth stores u<hash>@<this domain> instead of the real email. Use a domain
+    # you control that receives no mail, so a misdirected email reaches nobody.
+    auth_alias_domain: str | None = None
+    # From the Send Email hook settings in Supabase: "v1,whsec_<base64>".
+    send_email_hook_secret: SecretStr | None = None
+    # The private Supabase Storage bucket for parking-lot plans. Create it once with
+    # `python -m app.cli create-storage-bucket`.
+    storage_bucket: str = "parking-maps"
+
+    # --- Outgoing email (Gmail SMTP with an app password) ---------------------------
+    gmail_address: str | None = None
+    gmail_app_password: SecretStr | None = None
+    mail_from_name: str = "שכנייה"
+
+    # --- Notifications (design 10) ----------------------------------------------------
+    # Optional: without them the channel is off, and notifications stay in the app.
+    # Make the VAPID pair with `python -m app.cli gen-vapid-keys`.
+    vapid_private_key: SecretStr | None = None
+    # Push services contact the sender here if something goes wrong: "mailto:..."
+    vapid_subject: str | None = None
+    # From BotFather. The username is the bot's name without the "@".
+    telegram_bot_token: SecretStr | None = None
+    telegram_bot_username: str | None = None
+    # Telegram sends it back in a header with every update (setWebhook's secret_token).
+    telegram_webhook_secret: SecretStr | None = Field(default=None, min_length=32)
+
+    @model_validator(mode="after")
+    def _production_needs_everything(self) -> "Settings":
+        if self.environment == "production":
+            missing = [name for name in _REQUIRED_IN_PRODUCTION if getattr(self, name) is None]
+            if missing:
+                raise ValueError(f"missing in production: {', '.join(missing).upper()}")
+        return self
+
+    @property
+    def supabase_auth_url(self) -> str | None:
+        return f"{self.supabase_url.rstrip('/')}/auth/v1" if self.supabase_url else None
+
+
+_REQUIRED_IN_PRODUCTION = (
+    "supabase_url",
+    "supabase_secret_key",
+    "auth_alias_domain",
+    "send_email_hook_secret",
+    "gmail_address",
+    "gmail_app_password",
+)
+
+
+@cache
+def get_settings() -> Settings:
+    return Settings()  # type: ignore[call-arg]  # values come from the environment

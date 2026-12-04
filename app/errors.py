@@ -1,0 +1,50 @@
+"""The error model (design 9.2): every error is a code and a Hebrew message."""
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel
+
+from app.strings import ERRORS
+
+
+class ErrorBody(BaseModel):
+    code: str
+    message: str
+
+
+class ApiError(Exception):
+    def __init__(self, status_code: int, code: str, *, headers: dict[str, str] | None = None):
+        if code not in ERRORS:
+            raise ValueError(f"unknown error code {code}")
+        super().__init__(code)
+        self.status_code = status_code
+        self.code = code
+        self.headers = headers
+
+    def body(self) -> ErrorBody:
+        return ErrorBody(code=self.code, message=ERRORS[self.code])
+
+
+def unauthenticated() -> ApiError:
+    return ApiError(401, "UNAUTHENTICATED", headers={"WWW-Authenticate": "Bearer"})
+
+
+def error_responses(*statuses: int) -> dict[int | str, dict[str, object]]:
+    """For route decorators, so the OpenAPI document shows the error shape."""
+    return {status: {"model": ErrorBody} for status in statuses}
+
+
+def install_error_handlers(app: FastAPI) -> None:
+    @app.exception_handler(ApiError)
+    async def _api_error(_: Request, error: ApiError) -> JSONResponse:
+        return JSONResponse(
+            error.body().model_dump(), status_code=error.status_code, headers=error.headers
+        )
+
+    @app.exception_handler(RequestValidationError)
+    async def _validation(_: Request, error: RequestValidationError) -> JSONResponse:
+        # Field names only: input values may hold passwords or personal data.
+        fields = [".".join(str(p) for p in e["loc"][1:]) for e in error.errors()]
+        body = ApiError(422, "VALIDATION_ERROR").body().model_dump()
+        return JSONResponse({**body, "fields": fields}, status_code=422)

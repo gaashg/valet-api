@@ -1,0 +1,158 @@
+"""Building admin: the dashboard, the building code and settings (design 7.1, 7.2)."""
+
+import uuid
+from datetime import datetime, time, timedelta
+from typing import Annotated
+from zoneinfo import ZoneInfo
+
+import sqlalchemy as sa
+from fastapi import APIRouter
+from pydantic import BaseModel, create_model
+from sqlalchemy.dialects.postgresql import Range
+
+from app.auth.access import BuildingAdmin, DbSession
+from app.errors import ApiError, error_responses
+from app.models import Booking, BuildingRequest, BuildingSettings, Role, Spot
+from app.models.enums import BLOCKING_BOOKING_STATUSES, BookingStatus, MemberStatus, RequestStatus
+from app.services import audit
+from app.services.members import new_join_code
+from app.services.settings import effective_settings, global_values, update_building_settings
+
+router = APIRouter(prefix="/admin", tags=["admin"])
+
+ADMIN_ERRORS = error_responses(401, 403)
+
+
+class DashboardOut(BaseModel):
+    pending_members: int
+    active_members: int
+    active_spots: int
+    open_requests: int
+    overstays: int
+    # Spots with a booking at some point today, in the building's time zone.
+    booked_today: int
+
+
+@router.get("/dashboard", response_model=DashboardOut, responses=ADMIN_ERRORS)
+def dashboard(admin: BuildingAdmin, db: DbSession) -> DashboardOut:
+    building = admin.building
+    zone = ZoneInfo(building.timezone)
+    today = datetime.now(zone).date()
+    day = Range(
+        datetime.combine(today, time(), zone), datetime.combine(today + timedelta(1), time(), zone)
+    )
+    members = dict(
+        db.execute(
+            sa.select(Role.status, sa.func.count())
+            .where(Role.building_id == building.id)
+            .group_by(Role.status)
+        ).all()
+    )
+
+    def count(query: sa.Select) -> int:
+        return db.scalar(sa.select(sa.func.count()).select_from(query.subquery())) or 0
+
+    return DashboardOut(
+        pending_members=members.get(MemberStatus.PENDING, 0),
+        active_members=members.get(MemberStatus.ACTIVE, 0),
+        active_spots=count(
+            sa.select(Spot.id).where(Spot.building_id == building.id, Spot.is_active)
+        ),
+        open_requests=count(
+            sa.select(BuildingRequest.id).where(
+                BuildingRequest.building_id == building.id,
+                BuildingRequest.status == RequestStatus.OPEN,
+            )
+        ),
+        overstays=count(
+            sa.select(Booking.id).where(
+                Booking.building_id == building.id, Booking.status == BookingStatus.OVERSTAY
+            )
+        ),
+        booked_today=count(
+            sa.select(Booking.spot_id)
+            .where(
+                Booking.building_id == building.id,
+                Booking.status.in_(BLOCKING_BOOKING_STATUSES),
+                Booking.period.overlaps(day),
+            )
+            .distinct()
+        ),
+    )
+
+
+class BuildingOut(BaseModel):
+    id: uuid.UUID
+    name: str
+    join_code: str
+    timezone: str
+
+
+@router.get("/building", response_model=BuildingOut, responses=ADMIN_ERRORS)
+def get_building(admin: BuildingAdmin) -> BuildingOut:
+    building = admin.building
+    return BuildingOut(
+        id=building.id, name=building.name, join_code=building.join_code, timezone=building.timezone
+    )
+
+
+@router.post("/building/join-code", response_model=BuildingOut, responses=ADMIN_ERRORS)
+def rotate_join_code(admin: BuildingAdmin, db: DbSession) -> BuildingOut:
+    """A new building code. The old one stops working at once; invites are not affected."""
+    building = admin.building
+    building.join_code = new_join_code()
+    audit.record(
+        db,
+        action="building.join_code",
+        entity="building",
+        entity_id=building.id,
+        building_id=building.id,
+        actor_id=admin.user_id,
+    )
+    db.commit()
+    return get_building(admin)
+
+
+class AdminSettingsOut(BaseModel):
+    values: BuildingSettings  # what the building runs with, global values included
+    defaults: BuildingSettings
+    locked: list[str]  # set by the system admin for every building; read-only here
+
+
+# Every field of BuildingSettings, optional. Only the fields sent change.
+SettingsPatch = create_model(  # type: ignore[call-overload]
+    "SettingsPatch",
+    **{
+        name: (Annotated[info.annotation | None, *info.metadata], None)
+        for name, info in BuildingSettings.model_fields.items()
+    },
+)
+
+
+def _settings_out(admin: BuildingAdmin, db: DbSession) -> AdminSettingsOut:
+    return AdminSettingsOut(
+        values=effective_settings(db, admin.building),
+        defaults=BuildingSettings(),
+        locked=sorted(global_values(db)),
+    )
+
+
+@router.get("/settings", response_model=AdminSettingsOut, responses=ADMIN_ERRORS)
+def get_settings(admin: BuildingAdmin, db: DbSession) -> AdminSettingsOut:
+    return _settings_out(admin, db)
+
+
+@router.patch(
+    "/settings", response_model=AdminSettingsOut, responses=error_responses(401, 403, 409, 422)
+)
+def patch_settings(
+    body: SettingsPatch,  # type: ignore[valid-type]
+    admin: BuildingAdmin,
+    db: DbSession,
+) -> AdminSettingsOut:
+    changes = body.model_dump(exclude_unset=True)
+    if any(value is None for value in changes.values()):
+        raise ApiError(422, "VALIDATION_ERROR")
+    update_building_settings(db, admin.building, admin.user_id, changes)
+    db.commit()
+    return _settings_out(admin, db)

@@ -1,0 +1,67 @@
+import uuid
+
+import sqlalchemy as sa
+from fastapi import APIRouter
+from pydantic import BaseModel
+from sqlalchemy.orm import Session
+
+from app.auth.access import CurrentCaller, DbSession
+from app.errors import error_responses
+from app.models import Building, Role
+from app.models.enums import MemberRole, MemberStatus
+from app.services.spots import building_spots, spot_numbers, spots_held_by
+
+router = APIRouter(tags=["me"])
+
+
+class MembershipOut(BaseModel):
+    building_id: uuid.UUID
+    building_name: str
+    role: MemberRole
+    status: MemberStatus
+    spots: list[str]
+
+
+class MeOut(BaseModel):
+    user_id: uuid.UUID
+    full_name: str | None
+    phone: str | None
+    email: str
+    is_system_admin: bool
+    # "aal2" once the caller passed two-factor login in this session.
+    aal: str
+    memberships: list[MembershipOut]
+
+
+def membership_out(db: Session, role: Role, building: Building) -> MembershipOut:
+    spots = spots_held_by(building_spots(db, building.id), role.user_id)
+    return MembershipOut(
+        building_id=building.id,
+        building_name=building.name,
+        role=role.role,
+        status=role.status,
+        spots=spot_numbers(spots),
+    )
+
+
+@router.get("/me", response_model=MeOut, responses=error_responses(401))
+def me(caller: CurrentCaller, db: DbSession) -> MeOut:
+    """The caller's own profile and memberships. Allowed in every status, so the app can
+    show the "waiting for approval" screen. A departed resident's membership is hidden."""
+    rows = db.execute(
+        sa.select(Role, Building)
+        .join(Building, Building.id == Role.building_id)
+        .where(Role.user_id == caller.user_id, Role.status != MemberStatus.LEFT)
+        .order_by(Building.name)
+    ).all()
+    memberships = [membership_out(db, role, building) for role, building in rows]
+    profile = caller.profile
+    return MeOut(
+        user_id=profile.user_id,
+        full_name=profile.full_name,
+        phone=profile.phone,
+        email=profile.email,
+        is_system_admin=profile.is_system_admin,
+        aal=caller.principal.aal,
+        memberships=memberships,
+    )

@@ -1,0 +1,72 @@
+"""Search for free spots (design 7.6, 9.1, 9.2).
+
+Answers with spot number, floor, entrance and free hours only: never who owns a spot.
+"""
+
+import uuid
+from datetime import datetime
+from typing import Annotated
+
+from fastapi import APIRouter, Query
+from pydantic import AwareDatetime, BaseModel
+
+from app.auth.access import ActiveMember, DbSession
+from app.errors import error_responses
+from app.services import availability as service
+from app.timeslots import Now
+
+router = APIRouter(prefix="/search", tags=["search"])
+
+
+class FreeOut(BaseModel):
+    start: datetime
+    end: datetime
+
+
+class SearchSpotOut(BaseModel):
+    spot_id: uuid.UUID
+    number: str
+    floor: str | None
+    entrance: str | None
+    full: bool  # free for the whole period
+    free_minutes: int  # for the coverage bar
+    free: list[FreeOut]
+
+
+class SearchOut(BaseModel):
+    start: datetime  # the period searched, rounded to 10 minutes
+    end: datetime
+    quantity: int
+    full_count: int  # how many spots are free for the whole period
+    spots: list[SearchSpotOut]  # full first, then partly free by free time
+
+
+@router.get("", response_model=SearchOut, responses=error_responses(401, 403, 422))
+def search(
+    member: ActiveMember,
+    db: DbSession,
+    now: Now,
+    start: Annotated[AwareDatetime, Query()],
+    end: Annotated[AwareDatetime, Query()],
+    quantity: Annotated[int, Query(ge=1, le=service.MAX_SEARCH_QUANTITY)] = 1,
+) -> SearchOut:
+    """Free time = availability minus bookings, per spot. The caller's own spots are left out."""
+    period, hits = service.search(db, member.building, member.user_id, start, end, now)
+    return SearchOut(
+        start=period.start,
+        end=period.end,
+        quantity=quantity,
+        full_count=sum(1 for h in hits if h.full),
+        spots=[
+            SearchSpotOut(
+                spot_id=h.spot.id,
+                number=h.spot.number,
+                floor=h.spot.floor,
+                entrance=h.spot.entrance,
+                full=h.full,
+                free_minutes=h.free_minutes,
+                free=[FreeOut(start=i.start, end=i.end) for i in h.free],
+            )
+            for h in hits
+        ],
+    )

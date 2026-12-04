@@ -1,0 +1,58 @@
+"""Notifications and the audit log (design 5.1, 10)."""
+
+import uuid
+from datetime import datetime
+from typing import Any
+
+import sqlalchemy as sa
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.db.base import Base, now_column, uuid_pk
+from app.db.types import EncryptedJSON
+
+
+class Notification(Base):
+    """The notification center, and the delivery result for each channel.
+
+    Content is encrypted: it holds names, spot numbers and times. ``dedupe_key`` makes a
+    scheduler tick that runs twice send only once.
+    """
+
+    __tablename__ = "notifications"
+    __table_args__ = (sa.Index("ix_notifications_recipient_created", "recipient_id", "created_at"),)
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    recipient_id: Mapped[uuid.UUID] = mapped_column(
+        sa.ForeignKey("profiles.user_id", ondelete="CASCADE")
+    )
+    building_id: Mapped[uuid.UUID | None] = mapped_column(
+        sa.ForeignKey("buildings.id", ondelete="CASCADE")
+    )
+    kind: Mapped[str] = mapped_column(sa.String(64))
+    content: Mapped[dict[str, Any]] = mapped_column(
+        "content_enc", EncryptedJSON("notifications.content")
+    )
+    read_at: Mapped[datetime | None]
+    # Per channel: {"push": {"status": "sent", "at": ...}, "telegram": {...}}. No content.
+    delivery: Mapped[dict[str, Any]] = mapped_column(server_default=sa.text("'{}'::jsonb"))
+    dedupe_key: Mapped[str | None] = mapped_column(sa.String(200), unique=True)
+    # Held until then, for example a request waiting for the recipient's request hours.
+    deliver_after: Mapped[datetime | None]
+    created_at: Mapped[datetime] = now_column()
+
+
+class AuditLog(Base):
+    """Written only by the server. No foreign keys, so entries outlive what they describe."""
+
+    __tablename__ = "audit_log"
+
+    id: Mapped[int] = mapped_column(sa.BigInteger, sa.Identity(always=True), primary_key=True)
+    building_id: Mapped[uuid.UUID | None] = mapped_column(index=True)
+    actor_id: Mapped[uuid.UUID | None]
+    action: Mapped[str] = mapped_column(sa.String(64))
+    entity: Mapped[str] = mapped_column(sa.String(64))
+    entity_id: Mapped[str | None] = mapped_column(sa.String(64))
+    change: Mapped[dict[str, Any] | None] = mapped_column(
+        "change_enc", EncryptedJSON("audit_log.change")
+    )
+    created_at: Mapped[datetime] = now_column()

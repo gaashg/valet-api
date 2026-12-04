@@ -1,0 +1,386 @@
+"""Joining a building, invites and member status changes (design 7.2, 7.3, 8.7).
+
+Lock order, to avoid deadlocks: an invite, then the building's spots, then roles.
+"""
+
+import hashlib
+import re
+import secrets
+import uuid
+from collections.abc import Iterable
+from datetime import UTC, datetime, timedelta
+from enum import StrEnum
+from typing import Annotated
+
+import sqlalchemy as sa
+from pydantic import AfterValidator, BaseModel, StringConstraints
+from sqlalchemy.orm import Session
+
+from app.config import get_settings
+from app.errors import ApiError
+from app.models import Building, Invite, Profile, Role, Spot
+from app.models.enums import InviteKind, MemberRole, MemberStatus
+from app.services import audit, notifications
+from app.services.spots import assign, building_spots, residents_of, spots_held_by, unassign
+
+INVITE_DAYS = 7
+MAX_SPOTS_PER_REQUEST = 10
+JOIN_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # no 0/O or 1/I
+JOIN_CODE_LENGTH = 8
+
+_PHONE = re.compile(r"\+?[0-9]{9,15}")
+
+
+def _clean_phone(value: str) -> str:
+    phone = re.sub(r"[\s\-().]", "", value)
+    if not _PHONE.fullmatch(phone):
+        raise ValueError("not a phone number")
+    return phone
+
+
+FullName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=100)]
+Phone = Annotated[str, StringConstraints(max_length=30), AfterValidator(_clean_phone)]
+
+
+class Contact(BaseModel):
+    """What every resident gives on joining (design 7.3, item 1)."""
+
+    full_name: FullName
+    phone: Phone
+
+
+def set_contact(profile: Profile, contact: Contact) -> None:
+    profile.full_name = contact.full_name
+    profile.phone = contact.phone
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _set_status(role: Role, status: MemberStatus) -> None:
+    role.status = status
+    role.status_changed_at = _now()
+
+
+def _lock_role(db: Session, building_id: uuid.UUID, user_id: uuid.UUID) -> Role | None:
+    return db.scalar(
+        sa.select(Role)
+        .where(Role.building_id == building_id, Role.user_id == user_id)
+        .with_for_update()
+    )
+
+
+def pick_spots(spots: Iterable[Spot], numbers: Iterable[str]) -> list[Spot]:
+    """The active spots with these numbers. Any unknown number fails the whole request."""
+    by_number = {spot.number: spot for spot in spots if spot.is_active}
+    picked: dict[str, Spot] = {}
+    for number in numbers:
+        spot = by_number.get(number.strip())
+        if spot is None:
+            raise ApiError(400, "SPOT_NOT_FOUND")
+        picked[spot.number] = spot
+    return list(picked.values())
+
+
+# --- join with the building code ------------------------------------------------------
+
+
+def new_join_code() -> str:
+    return "".join(secrets.choice(JOIN_CODE_ALPHABET) for _ in range(JOIN_CODE_LENGTH))
+
+
+def find_building(db: Session, join_code: str) -> Building:
+    """Codes are compared without case, so "ab12" works for "AB12"."""
+    code = join_code.strip().upper()
+    building = db.scalar(sa.select(Building).where(sa.func.upper(Building.join_code) == code))
+    if not code or building is None:
+        raise ApiError(400, "INVALID_JOIN_CODE")
+    return building
+
+
+def join(
+    db: Session, profile: Profile, join_code: str, spot_numbers: list[str], contact: Contact
+) -> tuple[Role, Building]:
+    """A new pending member, assigned to the spots they chose. The admin approves later.
+
+    A resident who left the building may join again. The building's admins are told.
+    """
+    building = find_building(db, join_code)
+    spots = building_spots(db, building.id, for_update=True)
+    chosen = pick_spots(spots, spot_numbers)
+    role = _lock_role(db, building.id, profile.user_id)
+    if role is not None and role.status != MemberStatus.LEFT:
+        raise ApiError(409, "ALREADY_MEMBER")
+    if role is None:
+        role = Role(user_id=profile.user_id, building_id=building.id)
+        db.add(role)
+    role.role = MemberRole.RESIDENT
+    _set_status(role, MemberStatus.PENDING)
+    set_contact(profile, contact)
+    for spot in chosen:
+        assign(spot, profile.user_id)
+    audit.record(
+        db,
+        action="member.join",
+        entity="role",
+        entity_id=profile.user_id,
+        building_id=building.id,
+        actor_id=profile.user_id,
+        change={"spots": [spot.number for spot in chosen]},
+    )
+    notifications.notify_admins(db, building.id, "join_request", _now())
+    return role, building
+
+
+# --- invites --------------------------------------------------------------------------
+
+
+def hash_token(token: str) -> bytes:
+    return hashlib.sha256(token.encode()).digest()
+
+
+def invite_link(token: str) -> str:
+    """The token is in the fragment, so it never reaches a server log."""
+    return f"{get_settings().app_base_url.rstrip('/')}/invite#{token}"
+
+
+def create_invite(
+    db: Session,
+    building: Building,
+    admin_id: uuid.UUID,
+    kind: InviteKind,
+    spot_numbers: list[str],
+) -> tuple[Invite, str]:
+    """A one-time link, valid for a week. Returns the invite and the token (shown once)."""
+    chosen = pick_spots(building_spots(db, building.id), spot_numbers)
+    if kind == InviteKind.REPLACE and not chosen:
+        raise ApiError(400, "REPLACE_NEEDS_SPOT")
+    token = secrets.token_urlsafe(16)  # 128 bits
+    invite = Invite(
+        building_id=building.id,
+        spot_ids=[spot.id for spot in chosen],
+        kind=kind,
+        token_hash=hash_token(token),
+        expires_at=_now() + timedelta(days=INVITE_DAYS),
+        invited_by=admin_id,
+    )
+    db.add(invite)
+    db.flush()
+    audit.record(
+        db,
+        action="invite.create",
+        entity="invite",
+        entity_id=invite.id,
+        building_id=building.id,
+        actor_id=admin_id,
+        change={"kind": kind.value, "spots": [spot.number for spot in chosen]},
+    )
+    return invite, token
+
+
+def find_open_invite(db: Session, token: str, *, for_update: bool = False) -> Invite:
+    query = sa.select(Invite).where(Invite.token_hash == hash_token(token))
+    if for_update:
+        query = query.with_for_update()
+    invite = db.scalar(query)
+    if invite is None or invite.used_at is not None or invite.expires_at <= _now():
+        raise ApiError(400, "INVITE_INVALID")
+    return invite
+
+
+def invite_spots(spots: Iterable[Spot], invite: Invite) -> list[Spot]:
+    """The invite's spots that still exist and are active."""
+    wanted = set(invite.spot_ids or [])
+    return [spot for spot in spots if spot.id in wanted and spot.is_active]
+
+
+def accept_invite(
+    db: Session, profile: Profile, token: str, contact: Contact
+) -> tuple[Role, Building]:
+    """The invited resident is active at once (design 7.3, item 5).
+
+    With a "replace" invite, everyone else assigned to the invite's spots leaves the
+    building. Cancelling their future bookings, guest links and the spots' future
+    availability is part of cycle 12, together with the notifications.
+    """
+    invite = find_open_invite(db, token, for_update=True)
+    building = db.get_one(Building, invite.building_id)
+    spots = building_spots(db, building.id, for_update=True)
+    chosen = invite_spots(spots, invite)
+
+    role = _lock_role(db, building.id, profile.user_id)
+    if role is not None and role.status == MemberStatus.SUSPENDED:
+        raise ApiError(403, "NOT_ACTIVE_MEMBER")
+
+    replaced: set[uuid.UUID] = set()
+    if invite.kind == InviteKind.REPLACE:
+        for spot in chosen:
+            replaced |= residents_of(spot)
+        replaced.discard(profile.user_id)
+        for user_id in sorted(replaced):
+            _leave(db, building.id, spots, user_id, actor_id=profile.user_id, reason="replaced")
+
+    if role is None:
+        role = Role(user_id=profile.user_id, building_id=building.id, role=MemberRole.RESIDENT)
+        db.add(role)
+    elif role.status == MemberStatus.LEFT:
+        role.role = MemberRole.RESIDENT
+    if role.status != MemberStatus.ACTIVE:
+        _set_status(role, MemberStatus.ACTIVE)
+    set_contact(profile, contact)
+    for spot in chosen:
+        assign(spot, profile.user_id)
+    invite.used_at = _now()
+    invite.used_by = profile.user_id
+    audit.record(
+        db,
+        action="invite.accept",
+        entity="invite",
+        entity_id=invite.id,
+        building_id=building.id,
+        actor_id=profile.user_id,
+        change={"spots": [spot.number for spot in chosen], "replaced": len(replaced)},
+    )
+    return role, building
+
+
+# --- status changes by the building admin ---------------------------------------------
+
+
+class MemberAction(StrEnum):
+    APPROVE = "approve"
+    SUSPEND = "suspend"
+    LEFT = "left"
+    REJECT = "reject"  # a pending request only; the role is deleted, so they may join again
+    # Appoint another building admin (design 3.1). They need two-factor login to act as one.
+    # Only the system admin removes or replaces a building admin.
+    MAKE_ADMIN = "make_admin"
+
+
+ALLOWED_FROM: dict[MemberAction, set[MemberStatus]] = {
+    MemberAction.APPROVE: {MemberStatus.PENDING, MemberStatus.SUSPENDED},
+    MemberAction.SUSPEND: {MemberStatus.ACTIVE},
+    MemberAction.LEFT: {MemberStatus.PENDING, MemberStatus.ACTIVE, MemberStatus.SUSPENDED},
+    MemberAction.REJECT: {MemberStatus.PENDING},
+    MemberAction.MAKE_ADMIN: {MemberStatus.ACTIVE},
+}
+
+
+def _leave(
+    db: Session,
+    building_id: uuid.UUID,
+    spots: list[Spot],
+    user_id: uuid.UUID,
+    *,
+    actor_id: uuid.UUID,
+    reason: str,
+) -> None:
+    role = _lock_role(db, building_id, user_id)
+    for spot in spots_held_by(spots, user_id):
+        unassign(spot, user_id)
+    if role is None or role.status == MemberStatus.LEFT:
+        return
+    _set_status(role, MemberStatus.LEFT)
+    audit.record(
+        db,
+        action="member.left",
+        entity="role",
+        entity_id=user_id,
+        building_id=building_id,
+        actor_id=actor_id,
+        change={"reason": reason},
+    )
+
+
+def change_status(
+    db: Session,
+    building_id: uuid.UUID,
+    admin_id: uuid.UUID,
+    user_id: uuid.UUID,
+    act: MemberAction,
+) -> None:
+    """A building admin acts on a resident. Another admin is replaced only by the system
+    admin (design 3.1). An approved resident is told, in the app and by email."""
+    if user_id == admin_id:
+        raise ApiError(400, "CANNOT_CHANGE_SELF")
+    spots = building_spots(db, building_id, for_update=True)
+    role = _lock_role(db, building_id, user_id)
+    if role is None:
+        raise ApiError(404, "MEMBER_NOT_FOUND")
+    if role.role == MemberRole.BUILDING_ADMIN:
+        raise ApiError(403, "FORBIDDEN")
+    if role.status not in ALLOWED_FROM[act]:
+        raise ApiError(409, "INVALID_STATUS_CHANGE")
+
+    if act == MemberAction.LEFT:
+        _leave(db, building_id, spots, user_id, actor_id=admin_id, reason="admin")
+        return
+    if act == MemberAction.REJECT:
+        for spot in spots_held_by(spots, user_id):
+            unassign(spot, user_id)
+        db.delete(role)
+    elif act == MemberAction.MAKE_ADMIN:
+        role.role = MemberRole.BUILDING_ADMIN
+    else:
+        new = MemberStatus.ACTIVE if act == MemberAction.APPROVE else MemberStatus.SUSPENDED
+        was_pending = role.status == MemberStatus.PENDING
+        _set_status(role, new)
+        if was_pending and new == MemberStatus.ACTIVE:  # not when a suspension ends
+            building = db.get_one(Building, building_id)
+            content = {"building": building.name}
+            notifications.notify(
+                db, user_id, "member_approved", content, building_id=building_id, now=_now()
+            )
+    audit.record(
+        db,
+        action=f"member.{act.value}",
+        entity="role",
+        entity_id=user_id,
+        building_id=building_id,
+        actor_id=admin_id,
+    )
+
+
+# --- building admins, by the system admin (design 7.2 item 8) ------------------------------
+
+
+def appoint_admin(
+    db: Session, building_id: uuid.UUID, user_id: uuid.UUID, *, actor_id: uuid.UUID | None
+) -> Role:
+    """Make the user an active building admin, joining them to the building if needed."""
+    role = _lock_role(db, building_id, user_id)
+    if role is None:
+        role = Role(user_id=user_id, building_id=building_id)
+        db.add(role)
+    role.role = MemberRole.BUILDING_ADMIN
+    if role.status != MemberStatus.ACTIVE:
+        _set_status(role, MemberStatus.ACTIVE)
+    db.flush()
+    audit.record(
+        db,
+        action="member.make_admin",
+        entity="role",
+        entity_id=user_id,
+        building_id=building_id,
+        actor_id=actor_id,
+    )
+    return role
+
+
+def remove_admin(
+    db: Session, building_id: uuid.UUID, user_id: uuid.UUID, *, actor_id: uuid.UUID
+) -> None:
+    """The admin stays in the building as a resident."""
+    role = _lock_role(db, building_id, user_id)
+    if role is None or role.role != MemberRole.BUILDING_ADMIN:
+        raise ApiError(404, "MEMBER_NOT_FOUND")
+    role.role = MemberRole.RESIDENT
+    audit.record(
+        db,
+        action="member.remove_admin",
+        entity="role",
+        entity_id=user_id,
+        building_id=building_id,
+        actor_id=actor_id,
+    )

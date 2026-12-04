@@ -1,0 +1,54 @@
+"""Keyed email hashing (design 6.4, item 2).
+
+The email itself is never stored in the clear and never sent to Supabase Auth.
+Profiles keep an HMAC-SHA256 of the normalized email for lookup at login, plus an
+encrypted copy for sending. Supabase Auth only sees an alias derived from the hash.
+
+A plain hash would not be enough: anyone could hash guessed addresses and compare.
+
+Key rotation: lookups try every configured key (``candidates``), so login keeps working
+while a job recomputes stored hashes from the encrypted emails with the active key.
+"""
+
+import hashlib
+import hmac
+import unicodedata
+from collections.abc import Mapping
+
+_DOMAIN_SEPARATOR = b"shcheniya:email:v1|"
+
+
+def normalize_email(email: str) -> str:
+    return unicodedata.normalize("NFC", email).strip().lower()
+
+
+class EmailHasher:
+    def __init__(self, keys: Mapping[int, bytes]) -> None:
+        if not keys:
+            raise ValueError("at least one key is required")
+        self._keys = dict(keys)
+        self.active_version = max(keys)
+
+    def hash(self, email: str) -> bytes:
+        """Hash with the active key. This is the value to store."""
+        return self._hash_with(self._keys[self.active_version], email)
+
+    def candidates(self, email: str) -> list[bytes]:
+        """Hashes under every configured key, active first. Use for lookups."""
+        versions = sorted(self._keys, reverse=True)
+        return [self._hash_with(self._keys[v], email) for v in versions]
+
+    @staticmethod
+    def _hash_with(key: bytes, email: str) -> bytes:
+        message = _DOMAIN_SEPARATOR + normalize_email(email).encode("utf-8")
+        return hmac.new(key, message, hashlib.sha256).digest()
+
+
+def auth_alias(email_hash: bytes, *, domain: str) -> str:
+    """The address stored in Supabase Auth instead of the real email.
+
+    128 bits of the hash are plenty to avoid collisions in one building.
+    """
+    if len(email_hash) < 16:
+        raise ValueError("email hash is too short")
+    return f"u{email_hash[:16].hex()}@{domain}"

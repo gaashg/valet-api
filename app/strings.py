@@ -1,0 +1,261 @@
+"""Every Hebrew text the server sends: error messages, emails and notifications.
+
+One file, so that other languages can be added later. Texts avoid grammatical gender
+where Hebrew allows it (design 11.2).
+"""
+
+ERRORS: dict[str, str] = {
+    "UNAUTHENTICATED": "צריך להתחבר מחדש.",
+    "INVALID_CREDENTIALS": "המייל או הסיסמה לא נכונים.",
+    "EMAIL_NOT_CONFIRMED": "עוד לא אישרת את כתובת המייל. הקישור נשלח אליך במייל.",
+    "INVALID_LINK": "הקישור או הקוד לא תקפים, או שפג תוקפם.",
+    "WEAK_PASSWORD": "הסיסמה צריכה להיות באורך 10 תווים לפחות.",
+    "SAME_PASSWORD": "הסיסמה החדשה זהה לסיסמה הנוכחית.",
+    "INVALID_EMAIL": "כתובת המייל לא תקינה.",
+    "MFA_REQUIRED": "הפעולה הזו דורשת אימות דו-שלבי.",
+    "MFA_INVALID_CODE": "הקוד לא נכון. אפשר לנסות שוב.",
+    "PROFILE_INCOMPLETE": "צריך להשלים שם וטלפון.",
+    "NOT_ACTIVE_MEMBER": "החשבון עוד לא פעיל בבניין.",
+    "NO_BUILDING": "החשבון לא משויך לבניין.",
+    "BUILDING_REQUIRED": "צריך לבחור בניין.",
+    "FORBIDDEN": "אין הרשאה לפעולה הזו.",
+    "INVALID_JOIN_CODE": "קוד הבניין לא נכון.",
+    "ALREADY_MEMBER": "החשבון כבר רשום בבניין הזה.",
+    "SPOT_NOT_FOUND": "החנייה לא נמצאה.",
+    "INVITE_INVALID": "ההזמנה לא תקפה: היא כבר נוצלה, בוטלה או שפג תוקפה.",
+    "MEMBER_NOT_FOUND": "הדייר לא נמצא.",
+    "CANNOT_CHANGE_SELF": "אי אפשר לשנות את הסטטוס של עצמך.",
+    "INVALID_STATUS_CHANGE": "אי אפשר לבצע את הפעולה הזו במצב הנוכחי של הדייר.",
+    "REPLACE_NEEDS_SPOT": "בהזמנה של דייר מחליף צריך לבחור לפחות חנייה אחת.",
+    "SPOT_NUMBER_TAKEN": "כבר יש בבניין חנייה עם המספר הזה.",
+    "SETTING_LOCKED": "ההגדרה הזו נקבעה לכל הבניינים, ואי אפשר לשנות אותה כאן.",
+    "IMAGE_INVALID": "צריך לבחור תמונה מסוג PNG‏, JPEG או WebP.",
+    "IMAGE_TOO_LARGE": "התמונה גדולה מדי. הגודל המרבי הוא 4MB.",
+    "MAP_NOT_FOUND": "השרטוט לא נמצא.",
+    "BUILDING_NOT_FOUND": "הבניין לא נמצא.",
+    "ACCOUNT_NOT_FOUND": "אין חשבון עם המייל הזה. צריך להירשם קודם.",
+    "NOT_YOUR_SPOT": "החנייה הזו לא משויכת לחשבון שלך.",
+    "SPOT_INACTIVE": "החנייה הזו לא פעילה כרגע.",
+    "INVALID_RANGE": "שעת הסיום צריכה להיות אחרי שעת ההתחלה.",
+    "IN_THE_PAST": "הזמן שנבחר כבר עבר.",
+    "WINDOW_TOO_SHORT": "זמן פנוי צריך להיות באורך 30 דקות לפחות.",
+    "TOO_FAR_AHEAD": "אי אפשר לבחור זמן רחוק כל כך קדימה.",
+    "BOOKING_TOO_LONG": "הזמן שנבחר ארוך מהמרבי שמותר בבניין.",
+    "HAS_BOOKINGS": "יש הזמנה בחלק מהזמן הזה. כדי לבטל אותה, צריך לבחור סיבה.",
+    "RULE_NOT_FOUND": "התבנית לא נמצאה.",
+    "SPOT_TAKEN": "החנייה כבר לא פנויה בזמן הזה.",
+    "OUTSIDE_AVAILABILITY": "החנייה לא פורסמה כפנויה בזמן הזה.",
+    "BOOKING_NOT_FOUND": "ההזמנה לא נמצאה.",
+    "NOT_YOUR_BOOKING": "רק מי שהזמין יכול לעשות את זה.",
+    "BOOKING_CLOSED": "ההזמנה כבר הסתיימה או בוטלה.",
+    "BOOKING_STARTED": "ההזמנה כבר התחילה, ולכן אי אפשר לבטל אותה.",
+    "NOT_STARTED": "ההזמנה עוד לא התחילה. אפשר לבטל אותה.",
+    "REASON_REQUIRED": "צריך לבחור סיבה לביטול.",
+    "LIMIT_REACHED": "אי אפשר להוסיף עוד: הגעת למספר המרבי.",
+    "RATE_LIMITED": "יותר מדי ניסיונות. אפשר לנסות שוב בעוד כמה דקות.",
+    "TOO_MANY_REPORTS": "אפשר לדווח עד 5 פעמים בשעה. אפשר לנסות שוב מאוחר יותר.",
+    "REPORT_NOT_FOUND": "הדיווח לא נמצא.",
+    "REPORT_CLOSED": "הדיווח הזה כבר נסגר.",
+    "TOO_MANY_REQUESTS": "אפשר לפתוח עד 5 בקשות בו-זמנית.",
+    "REQUEST_NOT_FOUND": "הבקשה לא נמצאה.",
+    "PASS_INVALID": "הקישור הזה כבר לא בתוקף. אם צריך, אפשר לבקש קישור חדש ממי ששלח אותו.",
+    "PASS_NOT_FOUND": "הקישור לא נמצא.",
+    "ALREADY_CLAIMED": "החנייה הזו כבר סומנה. אפשר לבחור חנייה אחרת מהרשימה.",
+    "NOT_YOUR_CLAIM": (
+        'רק הדפדפן שסימן "חניתי כאן" יכול לסמן "פיניתי". מי ששלח את הקישור יכול לשחרר את החנייה.'
+    ),
+    "GUEST_NOT_STARTED": 'אפשר לסמן "פיניתי" רק מתחילת ההזמנה.',
+    "REQUEST_CLOSED": "כבר הסתדר, תודה!",
+    "REQUEST_STARTED": "בקשה צריכה להתחיל בעתיד. לחנייה עכשיו אפשר לחפש חניות פנויות.",
+    "SPOTS_AVAILABLE": "יש חניות פנויות בזמן הזה. אפשר להזמין אותן מיד.",
+    "SPOT_REQUIRED": "צריך לבחור חנייה.",
+    "CHANNEL_UNAVAILABLE": "הערוץ הזה עוד לא זמין. אפשר לנסות ערוץ אחר.",
+    "SERVICE_UNAVAILABLE": "השירות לא זמין כרגע. אפשר לנסות שוב בעוד כמה דקות.",
+    "VALIDATION_ERROR": "חלק מהפרטים חסרים או לא תקינים.",
+}
+
+# Emails. {link} is the confirmation link, {code} the one-time code, {building} the
+# building's name. The code is there because a link from an email may open in the
+# browser instead of the installed app.
+EMAILS: dict[str, dict[str, str]] = {
+    "signup": {
+        "subject": "אישור כתובת המייל בשכנייה",
+        "body": (
+            "כדי לסיים את ההרשמה לשכנייה, יש ללחוץ על הקישור:\n{link}\n\n"
+            "או להקליד באפליקציה את הקוד: {code}\n\n"
+            "אם לא נרשמת לשכנייה, אפשר להתעלם מהמייל הזה."
+        ),
+    },
+    "magiclink": {
+        "subject": "כניסה לשכנייה",
+        "body": (
+            "לכניסה לשכנייה, יש ללחוץ על הקישור:\n{link}\n\n"
+            "או להקליד באפליקציה את הקוד: {code}\n\n"
+            "אם לא ביקשת להיכנס, אפשר להתעלם מהמייל הזה."
+        ),
+    },
+    "recovery": {
+        "subject": "איפוס הסיסמה בשכנייה",
+        "body": (
+            "לבחירת סיסמה חדשה, יש ללחוץ על הקישור:\n{link}\n\n"
+            "או להקליד באפליקציה את הקוד: {code}\n\n"
+            "אם לא ביקשת לאפס את הסיסמה, אפשר להתעלם מהמייל הזה. הסיסמה לא השתנתה."
+        ),
+    },
+    "reauthentication": {
+        "subject": "קוד אימות לשכנייה",
+        "body": "קוד האימות: {code}\n\nאם לא ביקשת קוד, אפשר להתעלם מהמייל הזה.",
+    },
+    "member_approved": {
+        "subject": "ברוכים הבאים לשכנייה של {building}",
+        "body": (
+            "הבקשה להצטרף לשכנייה של {building} אושרה.\n\nאפשר להיכנס לאפליקציה מהקישור:\n{link}"
+        ),
+    },
+    "building_invite": {
+        "subject": "הזמנה להצטרף לשכנייה של {building}",
+        "body": (
+            "הוועד של {building} מזמין אותך להצטרף לשכנייה, המערכת לשיתוף החניות "
+            "בבניין.\n\n"
+            "להרשמה, יש ללחוץ על הקישור:\n{link}\n\n"
+            "הקישור תקף לשבוע."
+        ),
+    },
+}
+
+# Shown in authenticator apps next to the two-factor code.
+APP_NAME = "שכנייה"
+
+# Notifications (design 10.2). Lock-screen safe: no phones, emails or car plates, and
+# no names. {spot} is a spot number, {when} a period such as "היום 13:00–17:00", {time}
+# an hour such as "17:00", {building} the building's name.
+NOTIFICATIONS: dict[str, dict[str, str]] = {
+    "booking_reminder": {
+        "title": "חנייה {spot} מתפנה ב-{time}",
+        "body": 'עוד {minutes} דקות. אם כבר יצאת מהחנייה, אפשר לסמן "פיניתי".',
+    },
+    "guest_reminder": {
+        "title": "החנייה שהוזמנה לאורח (חנייה {spot}) מסתיימת ב-{time}",
+        "body": "כדאי להזכיר לאורח לפנות אותה בזמן.",
+    },
+    "spot_booked": {
+        "title": "חנייה {spot} הוזמנה ל{when}",
+        "body": "",
+    },
+    "booking_cancelled": {
+        "title": "ההזמנה לחנייה {spot} בוטלה",
+        "body": "{when}. {reason}",
+    },
+    "spot_booking_cancelled": {
+        "title": "הוועד ביטל הזמנה של חנייה {spot}",
+        "body": "{when}. {reason}",
+    },
+    "join_request": {
+        "title": "בקשת הצטרפות חדשה ממתינה לאישור",
+        "body": "אפשר לאשר אותה במסך הדיירים.",
+    },
+    "member_approved": {
+        "title": "הבקשה להצטרף לשכנייה של {building} אושרה",
+        "body": "ברוכים הבאים! אפשר להתחיל לחפש ולפרסם חניות.",
+    },
+    "test": {
+        "title": "התראת בדיקה",
+        "body": "ההתראות מגיעות לכאן.",
+    },
+    # Module 6: the end of a booking (design 7.7, 8.3).
+    "booking_ended": {
+        "title": "הזמן בחנייה {spot} נגמר",
+        "body": 'ההזמנה הסתיימה ב-{time}. אם כבר יצאת מהחנייה, אפשר לסמן "פיניתי".',
+    },
+    "guest_ended": {
+        "title": "הזמן של האורח בחנייה {spot} נגמר",
+        "body": "ההזמנה הסתיימה ב-{time}. כדאי לבקש מהאורח לפנות את החנייה.",
+    },
+    "next_booking_at_risk": {
+        "title": "ייתכן שחנייה {spot} עדיין תפוסה",
+        "body": 'ההזמנה הקודמת הסתיימה ב-{ended} ועוד לא סומן "פיניתי". ההזמנה שלך: {when}.',
+    },
+    "spot_vacated": {
+        "title": "חנייה {spot} התפנתה",
+        "body": 'המזמין סימן "פיניתי" ב-{ended}.',
+    },
+    # Module 7: "my spot is taken" (design 7.8, 10.2).
+    "spot_occupied": {
+        "title": "חנייה {spot} תפוסה",
+        "body": "הבעלים של חנייה {spot} הגיעו ומחכים. אפשר לפנות?",
+    },
+    "spot_occupied_all": {
+        "title": "מישהו חונה בחנייה {spot}?",
+        "body": "הבעלים של חנייה {spot} הגיעו והחנייה תפוסה. אם הרכב שלך שם, אפשר לפנות?",
+    },
+    "occupied_coming": {
+        "title": "{name}: מפנה תוך 5 דקות",
+        "body": "חנייה {spot}",
+    },
+    "occupied_not_me": {
+        "title": "{name}: זה לא אני",
+        "body": "ההודעה על חנייה {spot} נשלחה לכל הדיירים בבניין.",
+    },
+    # Parking requests (design 7.9, 10.2). The only kind with a name on the lock screen.
+    # {spots} is "חנייה" or "2 חניות"; {progress} is ", אחת מתוך שתיים" or empty.
+    "parking_request": {
+        "title": "אשמח למצוא {spots} - {name}",
+        "body": "{when}. האם החנייה שלך פנויה בזמן הזה? תודה :)",
+    },
+    "request_progress": {
+        "title": "קיבלת את חנייה {spot}{progress}",
+        "body": "{when}",
+    },
+    "request_spot_found": {
+        "title": "נמצאה חנייה",
+        "body": "חנייה {spot} פנויה {when}. אפשר להזמין אותה עכשיו.",
+    },
+    # Module 9: guests (design 7.10, 10.2).
+    "guest_parked": {
+        "title": "חנייה {spot} נתפסה{progress}",
+        "body": 'האורח סימן "חניתי כאן".',
+    },
+    "guest_vacated": {
+        "title": "האורח פינה את חנייה {spot}",
+        "body": 'האורח סימן "פיניתי" ב-{ended}.',
+    },
+}
+
+# Counts in words, for "אחת מתוך שתיים". Larger counts are written as digits.
+COUNT_WORDS = ("אחת", "שתיים", "שלוש", "ארבע", "חמש", "שש", "שבע", "שמונה", "תשע", "עשר")
+ONE_SPOT = "חנייה"
+SPOTS = "{count} חניות"
+PROGRESS = ", {found} מתוך {count}"
+
+# Buttons on a notification (push actions, Telegram link buttons).
+ACTIONS: dict[str, str] = {
+    "vacate": "פיניתי",
+    "extend": "להאריך",
+    "contact": "ליצור קשר",
+    "coming": "מפנה עכשיו",
+    "not_me": "זה לא אני",
+    "offer": "החנייה שלי פנויה",
+    "remind_guest": "לשלוח תזכורת לאורח",
+}
+
+# A person whose first name is unknown, as the reporter of an occupied spot reads it.
+SOMEONE = "דייר מהבניין"
+
+# Why a booking was cancelled, as the booker reads it.
+CANCEL_REASONS: dict[str, str] = {
+    "owner_needs_spot": "החנייה נחוצה לבעלים.",
+    "maintenance": "יש עבודות תחזוקה בחניון.",
+    "tenant_change": "בגלל חילופי דיירים.",
+    "other": "",
+}
+
+DAY_WORDS = {"today": "היום", "tomorrow": "מחר"}
+# A date further away: "יום ה׳ 12.12"
+WEEKDAYS = ["יום ב׳", "יום ג׳", "יום ד׳", "יום ה׳", "יום ו׳", "שבת", "יום א׳"]
+
+TELEGRAM = {
+    "open": "לפתוח את שכנייה",
+    "linked": "מעולה, החשבון מחובר. ההתראות של שכנייה יגיעו לכאן.",
+    "link_invalid": "הקישור לא תקף או שפג תוקפו. אפשר ליצור קישור חדש בהגדרות של שכנייה.",
+    "hello": "זה הבוט של שכנייה. כדי לקבל כאן התראות, יש לחבר את טלגרם מהגדרות האפליקציה.",
+}

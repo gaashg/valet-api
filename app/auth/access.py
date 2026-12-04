@@ -1,0 +1,142 @@
+"""The permission layer that every route goes through (design 3.1, 6.3).
+
+Each route declares the weakest dependency it can work with:
+
+- ``get_principal``: a valid Supabase access token. For auth routes only.
+- ``get_caller``: a token and a profile. For the caller's own data (``/api/me``).
+- ``get_membership``: the caller's membership in one building, in any status but "left".
+- ``require_active_member``: an active member. Everything a resident does.
+- ``require_building_admin``: an active building admin who passed two-factor login.
+- ``require_system_admin``: the system admin, who passed two-factor login.
+
+Status and role are read from the database on every request, so a suspended or departed
+resident is cut off at once, even while their access token is still valid.
+"""
+
+import uuid
+from dataclasses import dataclass
+from typing import Annotated
+
+import sqlalchemy as sa
+from fastapi import Depends, Header
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlalchemy.orm import Session
+
+from app.auth.tokens import InvalidToken, KeysUnavailable, Principal, TokenVerifier
+from app.auth.tokens import get_token_verifier as get_token_verifier
+from app.db.session import get_session
+from app.errors import ApiError, unauthenticated
+from app.models import Building, Profile, Role
+from app.models.enums import MemberRole, MemberStatus
+
+_bearer = HTTPBearer(auto_error=False, description="Supabase access token")
+
+DbSession = Annotated[Session, Depends(get_session)]
+
+
+def get_principal(
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
+    verifier: Annotated[TokenVerifier, Depends(get_token_verifier)],
+) -> Principal:
+    if credentials is None:
+        raise unauthenticated()
+    try:
+        return verifier.verify(credentials.credentials)
+    except InvalidToken:
+        raise unauthenticated() from None
+    except KeysUnavailable:
+        raise ApiError(503, "SERVICE_UNAVAILABLE") from None
+
+
+CurrentPrincipal = Annotated[Principal, Depends(get_principal)]
+
+
+@dataclass(frozen=True)
+class Caller:
+    principal: Principal
+    profile: Profile
+
+    @property
+    def user_id(self) -> uuid.UUID:
+        return self.profile.user_id
+
+
+def get_caller(principal: CurrentPrincipal, db: DbSession) -> Caller:
+    profile = db.get(Profile, principal.user_id)
+    if profile is None:  # the account was deleted, or signup never finished
+        raise unauthenticated()
+    return Caller(principal, profile)
+
+
+CurrentCaller = Annotated[Caller, Depends(get_caller)]
+
+
+@dataclass(frozen=True)
+class Membership:
+    caller: Caller
+    role: Role
+    building: Building
+
+    @property
+    def user_id(self) -> uuid.UUID:
+        return self.caller.user_id
+
+    @property
+    def is_admin(self) -> bool:
+        return self.role.role == MemberRole.BUILDING_ADMIN
+
+
+def get_membership(
+    caller: CurrentCaller,
+    db: DbSession,
+    x_building_id: Annotated[
+        uuid.UUID | None, Header(description="Needed only with 2+ buildings")
+    ] = None,
+) -> Membership:
+    query = (
+        sa.select(Role, Building)
+        .join(Building, Building.id == Role.building_id)
+        .where(Role.user_id == caller.user_id, Role.status != MemberStatus.LEFT)
+    )
+    if x_building_id is not None:
+        query = query.where(Role.building_id == x_building_id)
+    rows = db.execute(query).all()
+    if not rows:
+        raise ApiError(403, "NO_BUILDING")
+    if len(rows) > 1:
+        raise ApiError(400, "BUILDING_REQUIRED")
+    role, building = rows[0]
+    return Membership(caller, role, building)
+
+
+def require_active_member(
+    membership: Annotated[Membership, Depends(get_membership)],
+) -> Membership:
+    if membership.role.status != MemberStatus.ACTIVE:
+        raise ApiError(403, "NOT_ACTIVE_MEMBER")
+    return membership
+
+
+ActiveMember = Annotated[Membership, Depends(require_active_member)]
+
+
+def require_building_admin(member: ActiveMember) -> Membership:
+    if not member.is_admin:
+        raise ApiError(403, "FORBIDDEN")
+    if not member.caller.principal.has_mfa:
+        raise ApiError(403, "MFA_REQUIRED")
+    return member
+
+
+BuildingAdmin = Annotated[Membership, Depends(require_building_admin)]
+
+
+def require_system_admin(caller: CurrentCaller) -> Caller:
+    if not caller.profile.is_system_admin:
+        raise ApiError(403, "FORBIDDEN")
+    if not caller.principal.has_mfa:
+        raise ApiError(403, "MFA_REQUIRED")
+    return caller
+
+
+SystemAdmin = Annotated[Caller, Depends(require_system_admin)]

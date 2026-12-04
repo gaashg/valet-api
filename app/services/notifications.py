@@ -1,0 +1,466 @@
+"""Notifications (design 10): written with the action, sent right after it.
+
+1. ``notify`` adds the row in the action's transaction and puts its id in the session's
+   outbox. A notification is never lost: the center shows it even if sending fails.
+2. After the commit, the route calls ``send_pending``, which sends each one at once.
+3. The tick sends what is due later (``deliver_after``), and retries failures.
+
+Channels: the app's center always. Then the preferred device channel, push or
+Telegram, and the other one only when the preferred one isn't connected or fails
+(open issue 7). Some kinds also go by email.
+
+``delivery`` records the outcome per channel, and never the content:
+``{"state": "done" | "retry", "tries": 1, "push": "sent", "telegram": "failed"}``.
+"""
+
+import hashlib
+import json
+import logging
+import secrets
+import uuid
+from collections.abc import Iterable
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Any
+from zoneinfo import ZoneInfo
+
+import sqlalchemy as sa
+from sqlalchemy.orm import Session
+
+from app.config import get_settings
+from app.mail.templates import render as render_email
+from app.models import Booking, Building, Notification, Profile, Role, Spot
+from app.models.enums import MemberRole, MemberStatus, NotificationChannel
+from app.notify import channels as channel_config
+from app.notify.messages import KINDS, Message, render
+from app.notify.telegram import Button, TelegramBot, TelegramResult
+from app.notify.webpush import PushResult, PushSender, Subscription
+from app.services.spots import residents_of
+from app.strings import TELEGRAM
+from app.timeslots import DEFAULT_TIMEZONE, Interval
+
+log = logging.getLogger(__name__)
+
+OUTBOX = "notification_outbox"
+MAX_TRIES = 3
+# Failures older than this are given up: a reminder that arrives an hour late misleads.
+RETRY_FOR = timedelta(hours=1)
+CENTER_DAYS = 14
+CENTER_LIMIT = 100
+MAX_DEVICES = 10
+TELEGRAM_LINK_TTL = timedelta(minutes=10)
+# Optional notifications and their defaults (design 10.2).
+DEFAULT_PREFS: dict[str, bool] = {
+    "spot_booked": True,
+    "spot_vacated": False,  # design 7.7 item 4
+    "guest_vacated": False,
+}
+DEVICE_CHANNELS = (NotificationChannel.PUSH, NotificationChannel.TELEGRAM)
+
+
+# --- writing -------------------------------------------------------------------------
+
+
+def prefs_of(profile: Profile) -> dict[str, bool]:
+    stored = profile.notification_prefs or {}
+    return {key: bool(stored.get(key, default)) for key, default in DEFAULT_PREFS.items()}
+
+
+def notify(
+    db: Session,
+    recipient_id: uuid.UUID,
+    kind: str,
+    content: dict[str, Any],
+    *,
+    building_id: uuid.UUID | None,
+    now: datetime,
+    dedupe_key: str | None = None,
+    deliver_after: datetime | None = None,
+) -> Notification | None:
+    """Add a notification to the current transaction. ``None`` if ``dedupe_key`` was used."""
+    if kind not in KINDS:
+        raise ValueError(f"unknown notification kind {kind}")
+    row = Notification(
+        id=uuid.uuid4(),  # known now, so the action's own flush order doesn't matter
+        recipient_id=recipient_id,
+        building_id=building_id,
+        kind=kind,
+        content=content,
+        dedupe_key=dedupe_key,
+        deliver_after=deliver_after,
+        created_at=now,
+    )
+    if dedupe_key is not None:
+        exists = db.scalar(sa.select(Notification.id).where(Notification.dedupe_key == dedupe_key))
+        if exists is not None:
+            return None
+        try:  # two ticks at once: the unique key keeps one, the other skips
+            with db.begin_nested():
+                db.add(row)
+                db.flush()
+        except sa.exc.IntegrityError:
+            return None
+    else:
+        db.add(row)
+    db.info.setdefault(OUTBOX, []).append(row.id)
+    return row
+
+
+def _period(booking: Booking) -> dict[str, str]:
+    period = Interval.of(booking.period)
+    return {"start": period.start.isoformat(), "end": period.end.isoformat()}
+
+
+def notify_spot_booked(db: Session, booking: Booking, spot: Spot, now: datetime) -> None:
+    """To the spot's residents, unless they turned it off (design 10.2)."""
+    content = {"spot": spot.number, **_period(booking)}
+    for profile in _profiles(db, residents_of(spot) - {booking.user_id}):
+        if prefs_of(profile)["spot_booked"]:
+            notify(
+                db,
+                profile.user_id,
+                "spot_booked",
+                content,
+                building_id=booking.building_id,
+                now=now,
+            )
+
+
+def notify_spot_vacated(db: Session, booking: Booking, spot: Spot, now: datetime) -> None:
+    """ "החנייה שלי התפנתה" (design 7.7 item 4), to residents who turned it on."""
+    content = {"spot": spot.number, "ended": now.isoformat()}
+    for profile in _profiles(db, residents_of(spot) - {booking.user_id}):
+        if prefs_of(profile)["spot_vacated"]:
+            notify(
+                db,
+                profile.user_id,
+                "spot_vacated",
+                content,
+                building_id=booking.building_id,
+                now=now,
+            )
+
+
+def notify_cancelled(
+    db: Session, booking: Booking, spot: Spot, now: datetime, *, by_admin: bool
+) -> None:
+    """An owner or the admin cancelled: the booker hears, and with the admin the owners too."""
+    content = {"spot": spot.number, "reason": booking.cancel_reason or "", **_period(booking)}
+    building_id = booking.building_id
+    if booking.user_id is not None:
+        notify(db, booking.user_id, "booking_cancelled", content, building_id=building_id, now=now)
+    if by_admin:
+        for owner in residents_of(spot) - {booking.user_id}:
+            notify(db, owner, "spot_booking_cancelled", content, building_id=building_id, now=now)
+
+
+def notify_admins(db: Session, building_id: uuid.UUID, kind: str, now: datetime) -> None:
+    admins = db.scalars(
+        sa.select(Role.user_id).where(
+            Role.building_id == building_id,
+            Role.role == MemberRole.BUILDING_ADMIN,
+            Role.status == MemberStatus.ACTIVE,
+        )
+    )
+    for admin_id in admins:
+        notify(db, admin_id, kind, {}, building_id=building_id, now=now)
+
+
+# --- sending -------------------------------------------------------------------------
+
+
+def _profiles(db: Session, ids: Iterable[uuid.UUID | None]) -> list[Profile]:
+    wanted = {i for i in ids if i is not None}
+    if not wanted:
+        return []
+    return list(db.scalars(sa.select(Profile).where(Profile.user_id.in_(wanted))))
+
+
+def _zone(db: Session, building_id: uuid.UUID | None) -> ZoneInfo:
+    building = db.get(Building, building_id) if building_id else None
+    return ZoneInfo(building.timezone if building and building.timezone else DEFAULT_TIMEZONE)
+
+
+def message_of(db: Session, row: Notification, now: datetime) -> Message:
+    return render(row.kind, row.content, _zone(db, row.building_id), now)
+
+
+def connected(profile: Profile, channels: channel_config.Channels) -> list[NotificationChannel]:
+    """The device channels that can reach this person, the preferred one first."""
+    available = []
+    if channels.push and profile.push_subscriptions:
+        available.append(NotificationChannel.PUSH)
+    if channels.telegram and profile.telegram_chat_id:
+        available.append(NotificationChannel.TELEGRAM)
+    available.sort(key=lambda channel: channel != profile.preferred_channel)
+    return available
+
+
+def _absolute(path: str) -> str:
+    return get_settings().app_base_url.rstrip("/") + path
+
+
+def _push(profile: Profile, row: Notification, message: Message, sender: PushSender) -> str:
+    payload = json.dumps(
+        {
+            "title": message.title,
+            "body": message.body,
+            "url": message.url,
+            "tag": str(row.id),
+            "silent": message.kind.quiet,
+            # Buttons where the phone shows them (Android); a tap opens its own path.
+            "actions": [{"action": a.key, "title": a.label} for a in message.actions],
+            "urls": {a.key: a.url for a in message.actions},
+        },
+        ensure_ascii=False,
+    ).encode()
+    results = []
+    kept = []
+    for item in profile.push_subscriptions or []:
+        subscription = Subscription(item["endpoint"], item["p256dh"], item["auth"])
+        try:
+            result = sender.send(subscription, payload, urgent=message.kind.urgent)
+        except ValueError:  # keys that can't be used: drop this device
+            result = PushResult.GONE
+        results.append(result)
+        if result != PushResult.GONE:
+            kept.append(item)
+    if len(kept) != len(profile.push_subscriptions or []):
+        profile.push_subscriptions = kept or None
+    if PushResult.SENT in results:
+        return "sent"
+    return "failed" if PushResult.FAILED in results else "gone"
+
+
+def _telegram(profile: Profile, chat_id: str, message: Message, bot: TelegramBot) -> str:
+    text = f"{message.title}\n{message.body}" if message.body else message.title
+    url = _absolute(message.url)
+    rows: list[list[Button]] = []
+    # Telegram accepts only public https addresses in buttons.
+    if url.startswith("https://"):
+        rows.append([Button(a.label, _absolute(a.url)) for a in message.actions])
+        rows.append([Button(TELEGRAM["open"], url)])
+    result = bot.send(chat_id, text, rows=rows, quiet=message.kind.quiet)
+    if result == TelegramResult.GONE:
+        profile.telegram_chat_id = None
+    return result.value
+
+
+def _email(
+    db: Session, profile: Profile, row: Notification, message: Message, template: str
+) -> str:
+    building = db.get(Building, row.building_id) if row.building_id else None
+    values = {"building": building.name if building else "", "link": _absolute(message.url)}
+    try:
+        channel_config.get_channels().mailer.send(profile.email, render_email(template, **values))
+    except Exception as error:
+        log.warning("notification email failed (%s)", type(error).__name__)
+        return "failed"
+    return "sent"
+
+
+def deliver(db: Session, row: Notification, now: datetime, *, every_channel: bool = False) -> None:
+    """Send one notification to its channels, and record the outcome. No commit.
+
+    ``every_channel`` sends to each connected channel, not only the first that works.
+    """
+    channels = channel_config.get_channels()
+    record: dict[str, Any] = dict(row.delivery or {})
+    profile = db.get(Profile, row.recipient_id)
+    if profile is None:
+        row.delivery = {**record, "state": "done"}
+        return
+    message = message_of(db, row, now)
+    retry = False
+    if not any(record.get(channel) == "sent" for channel in DEVICE_CHANNELS):
+        for channel in connected(profile, channels):
+            if channel == NotificationChannel.PUSH and channels.push:
+                outcome = _push(profile, row, message, channels.push)
+            elif channels.telegram and profile.telegram_chat_id:
+                outcome = _telegram(profile, profile.telegram_chat_id, message, channels.telegram)
+            else:
+                continue
+            record[channel.value] = outcome
+            if outcome == "sent" and not every_channel:
+                break
+        else:
+            retry = any(record.get(channel) == "failed" for channel in DEVICE_CHANNELS)
+    if message.kind.email and record.get("email") != "sent":
+        record["email"] = _email(db, profile, row, message, message.kind.email)
+        retry = retry or record["email"] == "failed"
+    record["tries"] = record.get("tries", 0) + 1
+    record["state"] = "retry" if retry and record["tries"] < MAX_TRIES else "done"
+    row.delivery = record
+
+
+def _claim(db: Session, condition: sa.ColumnElement[bool], limit: int) -> list[Notification]:
+    """Rows to send, locked so that a tick and a request never send the same one."""
+    return list(
+        db.scalars(
+            sa.select(Notification)
+            .where(condition)
+            .order_by(Notification.created_at)
+            .limit(limit)
+            .with_for_update(skip_locked=True)
+        )
+    )
+
+
+def _due(now: datetime) -> sa.ColumnElement[bool]:
+    return sa.or_(Notification.deliver_after.is_(None), Notification.deliver_after <= now)
+
+
+def send_pending(db: Session, now: datetime) -> None:
+    """Send what this request's committed transaction created. Never raises."""
+    ids = db.info.pop(OUTBOX, [])
+    if not ids:
+        return
+    try:
+        rows = _claim(
+            db,
+            sa.and_(
+                Notification.id.in_(ids),
+                Notification.delivery == sa.text("'{}'::jsonb"),
+                _due(now),
+            ),
+            len(ids),
+        )
+        for row in rows:
+            deliver(db, row, now)
+        db.commit()
+    except Exception as error:  # the tick retries; the action itself already succeeded
+        db.rollback()
+        log.error("sending notifications failed (%s)", type(error).__name__)
+
+
+def deliver_due(db: Session, now: datetime, limit: int = 50) -> int:
+    """The tick: new ones that weren't sent (held, or the request failed), and retries."""
+    state = Notification.delivery["state"].astext
+    rows = _claim(
+        db,
+        sa.and_(
+            _due(now),
+            # A day after it was due: a held one (request hours) counts from its release.
+            sa.func.coalesce(Notification.deliver_after, Notification.created_at)
+            > now - timedelta(days=1),
+            sa.or_(
+                Notification.delivery == sa.text("'{}'::jsonb"),
+                sa.and_(state == "retry", Notification.created_at > now - RETRY_FOR),
+            ),
+        ),
+        limit,
+    )
+    for row in rows:
+        deliver(db, row, now)
+        db.commit()  # one at a time: a crash later doesn't send these again
+    return len(rows)
+
+
+def send_test(db: Session, profile: Profile, now: datetime) -> dict[str, str] | None:
+    """A test message to every connected channel, at most one a minute (design 10.4).
+
+    The outcome per channel, or ``None`` when one was already sent this minute.
+    """
+    key = f"test:{profile.user_id}:{now:%Y%m%d%H%M}"
+    row = notify(db, profile.user_id, "test", {}, building_id=None, now=now, dedupe_key=key)
+    if row is None:
+        return None
+    db.info.pop(OUTBOX, None)
+    deliver(db, row, now, every_channel=True)
+    db.commit()
+    return {k: v for k, v in row.delivery.items() if k in {"push", "telegram"}}
+
+
+# --- the center ----------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class CenterItem:
+    row: Notification
+    message: Message
+
+
+def _visible(user_id: uuid.UUID, now: datetime) -> sa.ColumnElement[bool]:
+    return sa.and_(
+        Notification.recipient_id == user_id,
+        Notification.created_at > now - timedelta(days=CENTER_DAYS),
+        _due(now),
+    )
+
+
+def center(db: Session, user_id: uuid.UUID, now: datetime) -> list[CenterItem]:
+    rows = db.scalars(
+        sa.select(Notification)
+        .where(_visible(user_id, now))
+        .order_by(Notification.created_at.desc())
+        .limit(CENTER_LIMIT)
+    )
+    return [CenterItem(row, message_of(db, row, now)) for row in rows]
+
+
+def unread_count(db: Session, user_id: uuid.UUID, now: datetime) -> int:
+    return (
+        db.scalar(
+            sa.select(sa.func.count())
+            .select_from(Notification)
+            .where(_visible(user_id, now), Notification.read_at.is_(None))
+        )
+        or 0
+    )
+
+
+def mark_read(db: Session, user_id: uuid.UUID, ids: list[uuid.UUID] | None, now: datetime) -> None:
+    """Some, or all when ``ids`` is None."""
+    query = sa.update(Notification).where(
+        Notification.recipient_id == user_id, Notification.read_at.is_(None)
+    )
+    if ids is not None:
+        query = query.where(Notification.id.in_(ids))
+    db.execute(query.values(read_at=now))
+    db.commit()
+
+
+# --- channels on the profile ---------------------------------------------------------
+
+
+def add_push_subscription(profile: Profile, endpoint: str, p256dh: str, auth: str) -> None:
+    """One per device. The same endpoint again replaces the old keys."""
+    others = [s for s in profile.push_subscriptions or [] if s["endpoint"] != endpoint]
+    item = {"endpoint": endpoint, "p256dh": p256dh, "auth": auth}
+    profile.push_subscriptions = [*others, item][-MAX_DEVICES:]
+
+
+def remove_push_subscription(profile: Profile, endpoint: str) -> None:
+    kept = [s for s in profile.push_subscriptions or [] if s["endpoint"] != endpoint]
+    profile.push_subscriptions = kept or None
+
+
+def _link_hash(token: str) -> bytes:
+    return hashlib.sha256(token.encode()).digest()
+
+
+def new_telegram_link(profile: Profile, now: datetime) -> tuple[str, datetime]:
+    """A one-time token for the bot's start link, valid for 10 minutes (design 10.4)."""
+    token = secrets.token_urlsafe(24)  # 32 characters; Telegram allows up to 64
+    expires = now + TELEGRAM_LINK_TTL
+    profile.telegram_link_hash = _link_hash(token)
+    profile.telegram_link_expires_at = expires
+    return token, expires
+
+
+def use_telegram_link(db: Session, token: str, chat_id: str, now: datetime) -> Profile | None:
+    """Link the chat to the token's account, once. ``None`` if the token isn't valid."""
+    profile = db.scalar(
+        sa.select(Profile)
+        .where(
+            Profile.telegram_link_hash == _link_hash(token),
+            Profile.telegram_link_expires_at > now,
+        )
+        .with_for_update()
+    )
+    if profile is None:
+        return None
+    profile.telegram_chat_id = chat_id
+    profile.telegram_link_hash = None
+    profile.telegram_link_expires_at = None
+    return profile
