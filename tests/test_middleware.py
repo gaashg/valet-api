@@ -9,6 +9,9 @@
 
 """Security headers and the per-address limit on every route (design 6.2)."""
 
+import asyncio
+import logging
+
 import pytest
 from fastapi import FastAPI, Response
 from fastapi.testclient import TestClient
@@ -36,6 +39,13 @@ def _app() -> FastAPI:
     @app.post("/api/internal/tick")
     def tick() -> dict[str, str]:
         return {"ok": "yes"}
+
+    @app.get("/api/broken/{token}")
+    def broken(token: str) -> dict[str, str]:
+        try:
+            raise KeyError(f"row for dana.cohen@example.org, {token}")
+        except KeyError as error:
+            raise RuntimeError(f"failed for dana.cohen@example.org, {token}") from error
 
     return app
 
@@ -90,3 +100,41 @@ def test_internal_routes_are_not_limited(monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.setattr(middleware, "ALL_REQUESTS", RateLimiter(limit=1, window_seconds=300))
     client = TestClient(_app())
     assert [client.post("/api/internal/tick").status_code for _ in range(3)] == [200, 200, 200]
+
+
+def test_an_unexpected_failure_is_a_json_500_with_the_headers(caplog) -> None:
+    with caplog.at_level(logging.ERROR, logger="app.middleware"):
+        response = TestClient(_app()).get("/api/broken/guest-token-123")
+    assert response.status_code == 500
+    assert response.json()["code"] == "INTERNAL_ERROR"
+    assert response.headers["content-security-policy"].startswith("default-src 'none'")
+    assert response.headers["x-content-type-options"] == "nosniff"
+    # The types and the frames, so it can be debugged; never the message or the path.
+    assert "unhandled RuntimeError from KeyError" in caplog.text
+    assert "in broken" in caplog.text
+    assert "example.org" not in caplog.text
+    assert "guest-token-123" not in caplog.text
+
+
+def test_cancellation_is_not_caught() -> None:
+    async def cancelled(scope, receive, send) -> None:
+        raise asyncio.CancelledError
+
+    async def call() -> None:
+        scope = {"type": "http", "path": "/api/thing", "headers": [], "client": ("1.2.3.4", 1)}
+        await middleware.SecurityMiddleware(cancelled)(scope, None, None)
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(call())
+
+
+def test_the_frameworks_own_errors_use_the_error_model() -> None:
+    client = TestClient(real_app)
+    response = client.get("/api/nope")
+    assert (response.status_code, response.json()["code"]) == (404, "NOT_FOUND")
+    assert response.json()["message"]
+    assert response.headers["cache-control"] == "no-store"
+
+    response = client.delete("/api/health")
+    assert (response.status_code, response.json()["code"]) == (405, "METHOD_NOT_ALLOWED")
+    assert "GET" in response.headers["allow"]

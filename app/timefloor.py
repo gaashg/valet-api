@@ -59,16 +59,22 @@ class TimeFloorMiddleware:
 
         async def send_after_floor(message: Message) -> None:
             if message["type"] == "http.response.start" and (floor := state.pop(_KEY, None)):
-                started, seconds, jitter = floor
-                took = time.monotonic() - started
-                if took > seconds:
-                    log.warning(
-                        "time floor passed: %s took %.2f s, floor %.2f s",
-                        scope["path"],
-                        took,
-                        seconds,
-                    )
-                await _sleep(max(0.0, seconds - took) + jitter)
+                await _wait(scope["path"], floor)
             await send(message)
 
-        await self.app(scope, receive, send_after_floor)
+        try:
+            await self.app(scope, receive, send_after_floor)
+        except Exception:
+            # The route failed before answering: SecurityMiddleware answers 500, after
+            # the same floor.
+            if floor := state.pop(_KEY, None):
+                await _wait(scope["path"], floor)
+            raise
+
+
+async def _wait(path: str, floor: tuple[float, float, float]) -> None:
+    started, seconds, jitter = floor
+    took = time.monotonic() - started
+    if took > seconds:
+        log.warning("time floor passed: %s took %.2f s, floor %.2f s", path, took, seconds)
+    await _sleep(max(0.0, seconds - took) + jitter)

@@ -16,6 +16,7 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
+from starlette.exceptions import HTTPException
 
 from app.strings import ERRORS
 
@@ -25,6 +26,9 @@ log = logging.getLogger(__name__)
 # of another one at the same moment. Nothing was saved, and the same request will
 # probably work now (app/services/locking.py).
 LOCK_CONFLICTS = frozenset({"40P01", "40001"})
+
+# The framework's own errors: an unknown path, a wrong method, a body it can't read.
+HTTP_CODES = {404: "NOT_FOUND", 405: "METHOD_NOT_ALLOWED"}
 
 
 class ErrorBody(BaseModel):
@@ -65,10 +69,18 @@ def install_error_handlers(app: FastAPI) -> None:
     async def _lock_conflict(_: Request, error: sa.exc.OperationalError) -> JSONResponse:
         sqlstate = getattr(error.orig, "sqlstate", None)
         if sqlstate not in LOCK_CONFLICTS:
-            raise error  # a real failure: the server error handler logs it, 500
+            raise error  # a real failure: SecurityMiddleware logs it and answers 500
         log.warning("lock conflict %s; the client may try again", sqlstate)
         body = ApiError(409, "TRY_AGAIN").body().model_dump()
         return JSONResponse(body, status_code=409)
+
+    @app.exception_handler(HTTPException)
+    async def _http(_: Request, error: HTTPException) -> JSONResponse:
+        code = HTTP_CODES.get(error.status_code, "BAD_REQUEST")
+        if error.status_code >= 500:
+            code = "INTERNAL_ERROR"
+        body = ApiError(error.status_code, code).body().model_dump()
+        return JSONResponse(body, status_code=error.status_code, headers=error.headers)
 
     @app.exception_handler(RequestValidationError)
     async def _validation(_: Request, error: RequestValidationError) -> JSONResponse:

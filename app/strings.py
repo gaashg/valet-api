@@ -90,6 +90,11 @@ ERRORS: dict[str, str] = {
     "CHANNEL_UNAVAILABLE": "הערוץ הזה עוד לא זמין. אפשר לנסות ערוץ אחר.",
     "SERVICE_UNAVAILABLE": "השירות לא זמין כרגע. אפשר לנסות שוב בעוד כמה דקות.",
     "TRY_AGAIN": "מישהו אחר שינה את אותם הפרטים באותו רגע. אפשר לנסות שוב.",
+    # The framework's own answers, and a failure nothing else caught (CR-14).
+    "NOT_FOUND": "הכתובת לא נמצאה.",
+    "METHOD_NOT_ALLOWED": "הפעולה הזו לא אפשרית בכתובת הזו.",
+    "BAD_REQUEST": "הבקשה לא תקינה.",
+    "INTERNAL_ERROR": "משהו השתבש אצלנו. אפשר לנסות שוב בעוד רגע.",
     "VALIDATION_ERROR": "חלק מהפרטים חסרים או לא תקינים.",
 }
 

@@ -130,6 +130,18 @@ def test_an_answer_past_its_floor_is_logged_without_details(
     assert "example.org" not in caplog.text
 
 
+def test_a_failure_after_the_floor_started_is_padded_too(
+    client: TestClient, gotrue: FakeGoTrue, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(*_args: object) -> httpx.Response:
+        raise RuntimeError("Supabase answered something unexpected")
+
+    monkeypatch.setattr(gotrue, "_token", broken)
+    login = {"email": EMAIL, "password": "wrong guess!"}
+    status, took = timed(lambda: client.post("/api/auth/login", json=login))
+    assert (status, took >= FLOOR) == (500, True)
+
+
 def test_early_rejections_are_not_padded(
     client: TestClient, db: Session, gotrue: FakeGoTrue, clock: Clock
 ) -> None:
