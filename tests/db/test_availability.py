@@ -22,7 +22,7 @@ from sqlalchemy.orm import Session
 from app.models import Availability, AvailabilityRule, Booking, Building, Profile, Spot
 from app.models.enums import BookingStatus, MemberStatus
 from app.services.spots import assign
-from app.timeslots import Interval
+from app.timeslots import Interval, union
 from tests.auth_helpers import bearer
 from tests.db.conftest import DAY, Clock, make_member, make_profile
 
@@ -65,14 +65,20 @@ def publish(client: TestClient, user: Profile, spot: Spot, start: datetime, end:
     )
 
 
-def windows(db: Session, spot: Spot) -> list[Interval]:
+def rows(db: Session, spot: Spot) -> list[Availability]:
     db.expire_all()
-    rows = db.scalars(
-        sa.select(Availability.period)
-        .where(Availability.spot_id == spot.id)
-        .order_by(sa.func.lower(Availability.period))
+    return list(
+        db.scalars(
+            sa.select(Availability)
+            .where(Availability.spot_id == spot.id)
+            .order_by(sa.func.lower(Availability.period), Availability.created_at)
+        )
     )
-    return [Interval.of(p) for p in rows]
+
+
+def windows(db: Session, spot: Spot) -> list[Interval]:
+    """The spot's published time: the union of its windows, whatever their sources."""
+    return union(Interval.of(w.period) for w in rows(db, spot))
 
 
 def book(db: Session, spot: Spot, start: datetime, end: datetime, status=BookingStatus.CONFIRMED):
@@ -393,6 +399,119 @@ def test_delete_rule_keeps_booked_time(
     assert windows(db, spots[0]) == [
         Interval(at(9, day=11), at(10, day=11)),
         Interval(at(20, day=20), at(22, day=20)),
+    ]
+
+
+def skip(client: TestClient, user: Profile, rule_id: str, day: str, **extra):
+    return client.post(
+        f"/api/availability/rules/{rule_id}/skip",
+        json={"date": day, **extra},
+        headers=bearer(user.user_id),
+    )
+
+
+def delete_rule(client: TestClient, user: Profile, rule_id: str):
+    return client.delete(f"/api/availability/rules/{rule_id}", headers=bearer(user.user_id))
+
+
+def test_deleting_one_of_two_touching_rules_withdraws_its_time(
+    client: TestClient, clock: Clock, db: Session, owner: Profile, spots: list[Spot]
+) -> None:
+    """CR-12: 08:00-17:00 and 17:00-20:00 touch every day, and stay two sources."""
+    add_rule(client, owner, spots[0])
+    body = add_rule(client, owner, spots[0], start_time="17:00", end_time="20:00").json()
+    evening = body["spots"][0]["rules"][1]["id"]
+    shown = body["spots"][0]["windows"][1]
+    assert (shown["start"], shown["end"]) == ("2026-12-11T06:00:00Z", "2026-12-11T18:00:00Z")
+    assert shown["rule_id"] is None  # shown as one stretch, from two rules
+
+    assert delete_rule(client, owner, evening).json()["kept_bookings"] == 0
+    found = windows(db, spots[0])
+    assert Interval(at(6, day=11), at(15, day=11)) in found  # 08:00-17:00 local
+    assert all(w.end <= at(15, day=w.start.day) for w in found)  # nothing after 17:00
+
+
+def test_deleting_a_rule_keeps_one_off_time_on_the_same_hours(
+    client: TestClient, clock: Clock, db: Session, owner: Profile, spots: list[Spot]
+) -> None:
+    publish(client, owner, spots[0], at(10, day=11), at(17, day=11))  # overlaps the rule
+    rule_id = add_rule(client, owner, spots[0]).json()["spots"][0]["rules"][0]["id"]
+    assert windows(db, spots[0])[1] == Interval(at(6, day=11), at(17, day=11))
+
+    delete_rule(client, owner, rule_id)
+    assert windows(db, spots[0]) == [Interval(at(10, day=11), at(17, day=11))]
+
+
+def test_skipping_a_date_keeps_one_off_time_and_its_bookings(
+    client: TestClient, clock: Clock, db: Session, owner: Profile, spots: list[Spot]
+) -> None:
+    rule_id = add_rule(client, owner, spots[0]).json()["spots"][0]["rules"][0]["id"]
+    publish(client, owner, spots[0], at(10, day=11), at(12, day=11))
+    book(db, spots[0], at(10, day=11), at(11, day=11))  # inside the one-off time
+
+    assert skip(client, owner, rule_id, "2026-12-11").status_code == 200  # no reason needed
+    day = [w for w in windows(db, spots[0]) if w.start.day == 11]
+    assert day == [Interval(at(10, day=11), at(12, day=11))]
+    assert db.scalar(sa.select(Booking.status)) == BookingStatus.CONFIRMED
+
+    # A booking outside the one-off time still needs a reason, and is cancelled.
+    book(db, spots[0], at(7, day=12), at(8, day=12))
+    publish(client, owner, spots[0], at(10, day=12), at(12, day=12))
+    assert skip(client, owner, rule_id, "2026-12-12").json()["code"] == "HAS_BOOKINGS"
+    response = skip(client, owner, rule_id, "2026-12-12", reason="owner_needs_spot")
+    assert response.json()["cancelled_bookings"] == 1
+    assert [w for w in windows(db, spots[0]) if w.start.day == 12] == [
+        Interval(at(10, day=12), at(12, day=12))
+    ]
+
+
+@pytest.mark.parametrize("by", ["withdraw", "cancel"])
+def test_the_owner_taking_time_back_cuts_every_source(
+    client: TestClient, clock: Clock, db: Session, owner: Profile, spots: list[Spot], by: str
+) -> None:
+    """Withdrawing, or the owner cancelling a booking, means "not free then": a rule's
+    window under one-off time must not keep it bookable."""
+    add_rule(client, owner, spots[0])
+    publish(client, owner, spots[0], at(10, day=11), at(12, day=11))
+    if by == "withdraw":
+        assert withdraw(client, owner, spots[0], at(9, day=11), at(13, day=11)).status_code == 200
+    else:
+        book(db, spots[0], at(9, day=11), at(13, day=11))
+        booking = db.scalar(sa.select(Booking.id))
+        response = client.post(
+            f"/api/bookings/{booking}/cancel",
+            json={"reason": "owner_needs_spot"},
+            headers=bearer(owner.user_id),
+        )
+        assert response.status_code == 200, response.json()
+    assert [w for w in windows(db, spots[0]) if w.start.day == 11] == [
+        Interval(at(6, day=11), at(9, day=11)),
+        Interval(at(13, day=11), at(15, day=11)),
+    ]
+
+
+def test_one_off_time_stays_apart_per_person_on_a_shared_spot(
+    client: TestClient,
+    clock: Clock,
+    db: Session,
+    owner: Profile,
+    neighbour: Profile,
+    spots: list[Spot],
+) -> None:
+    """CR-11 needs to find one person's one-off time after others publish next to it."""
+    assign(spots[0], neighbour.user_id)
+    db.commit()
+    publish(client, owner, spots[0], at(10), at(12))
+    publish(client, neighbour, spots[0], at(12), at(14))
+    publish(client, owner, spots[0], at(11), at(13))
+    found = [(Interval.of(w.period), w.created_by) for w in rows(db, spots[0])]
+    assert found == [
+        (Interval(at(10), at(13)), str(owner.user_id)),
+        (Interval(at(12), at(14)), str(neighbour.user_id)),
+    ]
+    shown = client.get("/api/availability", headers=bearer(owner.user_id)).json()
+    assert [(w["start"], w["end"]) for w in shown["spots"][0]["windows"]] == [
+        ("2026-12-10T10:00:00Z", "2026-12-10T14:00:00Z")
     ]
 
 

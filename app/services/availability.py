@@ -120,14 +120,20 @@ def cancel_booking(booking: Booking, reason: CancelReason, now: datetime) -> Non
 
 
 def _cancel_for_owner(
-    db: Session, spot: Spot, period: Interval, reason: CancelReason | None, now: datetime
+    db: Session,
+    spot: Spot,
+    periods: list[Interval],
+    reason: CancelReason | None,
+    now: datetime,
 ) -> int:
     """Design 7.5, item 5: the owner takes back booked time, with a reason.
 
-    Bookings that have started are never cancelled this way. The bookers are told
-    (design 10.2). Returns how many were cancelled.
+    Every booking that holds time in ``periods`` is cancelled whole. Bookings that have
+    started are never cancelled this way. The bookers are told (design 10.2). Returns how
+    many were cancelled.
     """
-    booked = _bookings_in(db, spot.id, period)
+    found = {b.id: b for period in periods for b in _bookings_in(db, spot.id, period)}
+    booked = list(found.values())
     if not booked:
         return 0
     if reason is None:
@@ -150,27 +156,38 @@ def add_window(
     created_by: str,
     rule_id: uuid.UUID | None = None,
 ) -> None:
-    """Merge ``period`` into the spot's windows. The spot row must be locked.
+    """Merge ``period`` into the spot's windows from the same source. The spot row must
+    be locked.
 
-    A merged window keeps its rule only when every part came from that rule, so
-    deleting a rule never takes away time that was published by hand.
+    A source is one rule, or one person's one-off time. Windows from different sources
+    are kept apart, and may overlap or touch: everything that reads them takes their
+    union. So deleting a rule or skipping its date takes away exactly that rule's time,
+    and a person's one-off time can still be told apart on a shared spot.
     """
-    near = db.scalars(
-        sa.select(Availability).where(
-            Availability.spot_id == spot.id,
-            sa.or_(
-                Availability.period.overlaps(period.as_range()),
-                Availability.period.adjacent_to(period.as_range()),
-            ),
+    same_rule = (
+        Availability.rule_id.is_(None) if rule_id is None else Availability.rule_id == rule_id
+    )
+    near = [
+        window
+        for window in db.scalars(
+            sa.select(Availability).where(
+                Availability.spot_id == spot.id,
+                same_rule,
+                sa.or_(
+                    Availability.period.overlaps(period.as_range()),
+                    Availability.period.adjacent_to(period.as_range()),
+                ),
+            )
         )
-    ).all()
+        # created_by is encrypted, so one-off time is matched to its person here.
+        if rule_id is not None or window.created_by == created_by
+    ]
     if len(near) == 1:
         existing = Interval.of(near[0].period)
         if existing.start <= period.start and period.end <= existing.end:
             return  # already published
     # Everything here overlaps or touches ``period``, so the union is one window.
     (merged,) = union([period, *(Interval.of(w.period) for w in near)])
-    rule_ids = {w.rule_id for w in near} | {rule_id}
     for window in near:
         db.delete(window)
     db.add(
@@ -178,21 +195,28 @@ def add_window(
             building_id=spot.building_id,
             spot_id=spot.id,
             period=merged.as_range(),
-            rule_id=rule_ids.pop() if len(rule_ids) == 1 else None,
+            rule_id=rule_id,
             created_by=created_by,
         )
     )
     db.flush()
 
 
-def cut_window(db: Session, spot: Spot, period: Interval) -> None:
-    """Remove ``period`` from the spot's windows. The spot row must be locked."""
-    windows = db.scalars(
-        sa.select(Availability).where(
-            Availability.spot_id == spot.id,
-            Availability.period.overlaps(period.as_range()),
-        )
-    ).all()
+def cut_window(
+    db: Session, spot: Spot, period: Interval, *, rule_id: uuid.UUID | None = None
+) -> None:
+    """Remove ``period`` from the spot's windows. The spot row must be locked.
+
+    By default from every source: the owner says the spot isn't free then. With
+    ``rule_id``, only from that rule's windows, when the rule itself goes or skips a day.
+    """
+    query = sa.select(Availability).where(
+        Availability.spot_id == spot.id,
+        Availability.period.overlaps(period.as_range()),
+    )
+    if rule_id is not None:
+        query = query.where(Availability.rule_id == rule_id)
+    windows = db.scalars(query).all()
     for window in windows:
         rest = subtract([Interval.of(window.period)], [period])
         db.delete(window)
@@ -248,7 +272,7 @@ def withdraw(
     """
     spot = held_spot(db, building.id, user_id, spot_id)
     period = _future_period(start, end, now)
-    cancelled = _cancel_for_owner(db, spot, period, reason, now)
+    cancelled = _cancel_for_owner(db, spot, [period], reason, now)
     cut_window(db, spot, period)
     db.commit()
     return cancelled
@@ -276,6 +300,22 @@ def _get_rule(db: Session, building_id: uuid.UUID, rule_id: uuid.UUID) -> Availa
     if rule is None:
         raise ApiError(404, "RULE_NOT_FOUND")
     return rule
+
+
+def _published_by_others(
+    db: Session, spot: Spot, period: Interval, rule_id: uuid.UUID
+) -> list[Interval]:
+    """The spot's windows in ``period`` that don't come from this rule."""
+    return [
+        Interval.of(p)
+        for p in db.scalars(
+            sa.select(Availability.period).where(
+                Availability.spot_id == spot.id,
+                Availability.period.overlaps(period.as_range()),
+                Availability.rule_id.is_distinct_from(rule_id),
+            )
+        )
+    ]
 
 
 def horizon_of(building: Building, now: datetime) -> date:
@@ -363,7 +403,9 @@ def skip_date(
 ) -> int:
     """Design 7.5, item 4: "skip this date". Its window goes away if it already exists.
 
-    Bookings on that day are cancelled only with a reason, as in ``withdraw``.
+    Only the rule's own window goes: time published by hand on that day stays, and so do
+    the bookings inside it. Other bookings in the window are cancelled only with a
+    reason, as in ``withdraw``.
     """
     rule = _get_rule(db, building.id, rule_id)
     spot = held_spot(db, building.id, user_id, rule.spot_id)
@@ -377,8 +419,9 @@ def skip_date(
         window = daily_window(day, rule.start_time, rule.end_time, zone)
         if window is not None and window.end > now:
             window = Interval(max(window.start, floor_slot(now)), window.end)
-            cancelled = _cancel_for_owner(db, spot, window, reason, now)
-            cut_window(db, spot, window)
+            others = _published_by_others(db, spot, window, rule.id)
+            cancelled = _cancel_for_owner(db, spot, subtract([window], others), reason, now)
+            cut_window(db, spot, window, rule_id=rule.id)
     # Past dates no longer matter, so the list stays short.
     rule.skip_dates = sorted(d for d in {*rule.skip_dates, day} if d >= today)
     db.commit()
@@ -391,7 +434,8 @@ def delete_rule(
     """Stop the rule and withdraw the free part of its future windows.
 
     Booked time stays published under its bookings; cancelling a booking is a separate,
-    explicit step. Returns how many bookings were left in place.
+    explicit step. Time from other sources, such as one-off time on the same hours,
+    stays. Returns how many bookings were left in place.
     """
     rule = _get_rule(db, building.id, rule_id)
     spot = held_spot(db, building.id, user_id, rule.spot_id)
@@ -410,8 +454,8 @@ def delete_rule(
         booked = booked_periods(db, spot.id, period)
         kept += len(booked)
         for part in subtract([period], booked):
-            cut_window(db, spot, part)
-    db.delete(rule)
+            cut_window(db, spot, part, rule_id=rule.id)
+    db.delete(rule)  # what is left of its windows becomes one-off time (SET NULL)
     db.commit()
     return kept
 
@@ -448,11 +492,27 @@ def expand_due_rules(db: Session, now: datetime) -> int:
 # --- reading -------------------------------------------------------------------------
 
 
+@dataclass(frozen=True)
+class ShownWindow:
+    period: Interval
+    rule_id: uuid.UUID | None  # set while the whole window comes from one rule
+
+
 @dataclass
 class SpotAvailability:
     spot: Spot
-    windows: list[Availability]
+    windows: list[ShownWindow]
     rules: list[AvailabilityRule]
+
+
+def _shown(rows: list[Availability]) -> list[ShownWindow]:
+    """One window per stretch of published time, whatever its sources."""
+    periods = [(Interval.of(w.period), w.rule_id) for w in rows]
+    shown = []
+    for piece in union(period for period, _ in periods):
+        inside = {rule for period, rule in periods if piece.start <= period.start < piece.end}
+        shown.append(ShownWindow(piece, inside.pop() if len(inside) == 1 else None))
+    return shown
 
 
 def my_availability(
@@ -478,7 +538,7 @@ def my_availability(
         .order_by(AvailabilityRule.created_at, AvailabilityRule.id)
     ):
         rules[rule.spot_id].append(rule)
-    return [SpotAvailability(s, windows[s.id], rules[s.id]) for s in spots]
+    return [SpotAvailability(s, _shown(windows[s.id]), rules[s.id]) for s in spots]
 
 
 @dataclass

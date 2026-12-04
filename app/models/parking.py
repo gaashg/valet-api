@@ -85,7 +85,11 @@ class AvailabilityRule(Base):
 
 
 class Availability(Base):
-    """A window in which an owner published the spot as free. Overlaps are merged on write."""
+    """A window in which an owner published the spot as free.
+
+    Windows from one source (one rule, or one person's one-off time) are merged on
+    write. Windows from different sources may overlap, and readers take their union.
+    """
 
     __tablename__ = "availability"
     __table_args__ = (

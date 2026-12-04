@@ -25,7 +25,7 @@ from app.auth.access import ActiveMember, DbSession
 from app.errors import error_responses
 from app.services import availability as service
 from app.services import notifications, parking_requests
-from app.timeslots import Interval, Now
+from app.timeslots import Now
 
 router = APIRouter(prefix="/availability", tags=["availability"])
 
@@ -106,9 +106,8 @@ def _mine(
                 entrance=s.spot.entrance,
                 is_active=s.spot.is_active,
                 windows=[
-                    WindowOut(start=i.start, end=i.end, rule_id=w.rule_id)
+                    WindowOut(start=w.period.start, end=w.period.end, rule_id=w.rule_id)
                     for w in s.windows
-                    for i in [Interval.of(w.period)]
                 ],
                 rules=[
                     RuleOut(
