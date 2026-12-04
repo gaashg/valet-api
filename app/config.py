@@ -18,7 +18,16 @@ from typing import Literal
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-_ENV = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+# env_ignore_empty: "KEY=" (as in .env.example) means unset, not an empty string, so an
+# optional value stays None and a required one fails at startup.
+# hide_input_in_errors: a startup error must not print the raw values, which hold secrets.
+_ENV = SettingsConfigDict(
+    env_file=".env",
+    env_file_encoding="utf-8",
+    extra="ignore",
+    env_ignore_empty=True,
+    hide_input_in_errors=True,
+)
 
 
 def normalize_database_url(url: str) -> str:
@@ -92,12 +101,25 @@ class Settings(DatabaseSettings):
     # Telegram sends it back in a header with every update (setWebhook's secret_token).
     telegram_webhook_secret: SecretStr | None = Field(default=None, min_length=32)
 
+    # Set by Vercel itself: "production", "preview" or "development". Never set by hand.
+    vercel_env: str | None = None
+
     @model_validator(mode="after")
     def _production_needs_everything(self) -> "Settings":
+        # A forgotten ENVIRONMENT must not turn the production checks off.
+        if self.vercel_env == "production" and self.environment != "production":
+            raise ValueError("ENVIRONMENT must be production on Vercel's production")
         if self.environment == "production":
             missing = [name for name in _REQUIRED_IN_PRODUCTION if getattr(self, name) is None]
             if missing:
                 raise ValueError(f"missing in production: {', '.join(missing).upper()}")
+            if not self.app_base_url.startswith("https://"):
+                raise ValueError("APP_BASE_URL must be the web app's https:// address")
+            from app.auth.webhooks import parse_secret  # it imports this module
+
+            if self.send_email_hook_secret:  # never None here: checked just above
+                # A malformed secret fails at startup, not at the first email.
+                parse_secret(self.send_email_hook_secret.get_secret_value())
         return self
 
     @property

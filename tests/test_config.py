@@ -54,3 +54,55 @@ def test_runtime_builds_cipher_and_hasher_from_settings() -> None:
     cipher = get_field_cipher()
     assert cipher.decrypt_str(cipher.encrypt_str("x", context="t"), context="t") == "x"
     assert len(get_email_hasher().hash("a@b.c")) == 32
+
+
+def test_empty_optional_value_is_unset(monkeypatch: pytest.MonkeyPatch) -> None:
+    # .env.example has "TELEGRAM_WEBHOOK_SECRET=": that must not fail the 32-character check.
+    monkeypatch.setenv("TELEGRAM_WEBHOOK_SECRET", "")
+    assert Settings(_env_file=None).telegram_webhook_secret is None  # type: ignore[call-arg]
+
+
+def _production(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    monkeypatch.setenv("GMAIL_ADDRESS", "sender@example.invalid")
+    monkeypatch.setenv("GMAIL_APP_PASSWORD", "app-password")
+
+
+def test_production_settings_load(monkeypatch: pytest.MonkeyPatch) -> None:
+    _production(monkeypatch)
+    assert Settings(_env_file=None).environment == "production"  # type: ignore[call-arg]
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("GMAIL_APP_PASSWORD", ""),  # empty counts as missing
+        ("APP_BASE_URL", ""),  # the localhost default isn't https
+        ("APP_BASE_URL", "http://app.example.invalid"),
+        ("SEND_EMAIL_HOOK_SECRET", "v1,whsec_not base64!"),
+    ],
+)
+def test_production_refuses_bad_values(
+    monkeypatch: pytest.MonkeyPatch, name: str, value: str
+) -> None:
+    _production(monkeypatch)
+    monkeypatch.setenv(name, value)
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)  # type: ignore[call-arg]
+
+
+def test_vercel_production_needs_production_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("VERCEL_ENV", "production")
+    with pytest.raises(ValidationError, match="ENVIRONMENT must be production"):
+        Settings(_env_file=None)  # type: ignore[call-arg]
+    monkeypatch.setenv("VERCEL_ENV", "preview")
+    assert Settings(_env_file=None).environment == "test"  # type: ignore[call-arg]
+
+
+def test_startup_errors_hide_the_values(monkeypatch: pytest.MonkeyPatch) -> None:
+    _production(monkeypatch)
+    monkeypatch.setenv("APP_BASE_URL", "http://app.example.invalid")
+    with pytest.raises(ValidationError) as error:
+        Settings(_env_file=None)  # type: ignore[call-arg]
+    assert "app-password" not in str(error.value)
+    assert "test-internal-route-secret" not in str(error.value)
