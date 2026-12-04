@@ -113,7 +113,7 @@ class InviteCreatedOut(BaseModel):
     "/invites",
     status_code=201,
     response_model=InviteCreatedOut,
-    responses=error_responses(400, 401, 403, 422),
+    responses=error_responses(400, 401, 403, 409, 422),
 )
 def create_invite(
     body: InviteIn,

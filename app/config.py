@@ -48,6 +48,14 @@ class DatabaseSettings(BaseSettings):
 
     database_url: SecretStr
 
+    @model_validator(mode="before")
+    @classmethod
+    def _blank_is_unset(cls, values: object) -> object:
+        """ "KEY=   " is unset too, like "KEY=" (CR-9)."""
+        if isinstance(values, dict):
+            return {k: v for k, v in values.items() if not (isinstance(v, str) and not v.strip())}
+        return values
+
     @field_validator("database_url", mode="after")
     @classmethod
     def _normalize(cls, value: SecretStr) -> SecretStr:

@@ -7,6 +7,8 @@
 #
 # Additional terms under Section 7(b): see the NOTICE file.
 
+from pathlib import Path
+
 import pytest
 from pydantic import ValidationError
 
@@ -56,10 +58,24 @@ def test_runtime_builds_cipher_and_hasher_from_settings() -> None:
     assert len(get_email_hasher().hash("a@b.c")) == 32
 
 
-def test_empty_optional_value_is_unset(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("value", ["", "   "])
+def test_empty_optional_value_is_unset(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
     # .env.example has "TELEGRAM_WEBHOOK_SECRET=": that must not fail the 32-character check.
-    monkeypatch.setenv("TELEGRAM_WEBHOOK_SECRET", "")
+    monkeypatch.setenv("TELEGRAM_WEBHOOK_SECRET", value)
     assert Settings(_env_file=None).telegram_webhook_secret is None  # type: ignore[call-arg]
+
+
+def test_empty_value_in_the_env_file_is_unset(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The way the bug showed up: a copied .env.example (CR-10)."""
+    monkeypatch.delenv("TELEGRAM_WEBHOOK_SECRET", raising=False)
+    monkeypatch.delenv("APP_BASE_URL", raising=False)
+    env_file = tmp_path / ".env"
+    env_file.write_text("TELEGRAM_WEBHOOK_SECRET=\nAPP_BASE_URL=  \n", encoding="utf-8")
+    settings = Settings(_env_file=env_file)  # type: ignore[call-arg]
+    assert settings.telegram_webhook_secret is None
+    assert settings.app_base_url == Settings.model_fields["app_base_url"].default
 
 
 def _production(monkeypatch: pytest.MonkeyPatch) -> None:

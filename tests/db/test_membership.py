@@ -542,6 +542,36 @@ def test_a_replace_invite_never_removes_an_admin(
     assert held(db, spots, "7") == {tenant.user_id}
 
 
+def test_an_admin_may_replace_themselves_but_not_as_the_last_one(
+    client: TestClient,
+    db: Session,
+    admin: Profile,
+    as_admin: dict[str, str],
+    resident: Profile,
+    building: Building,
+    spots: list[Spot],
+) -> None:
+    """Moving out: the same rule when the invite is made and when it is accepted."""
+    give_spot(db, spots, "12", admin)
+    assert code(invite(client, as_admin, "replace", ["12"])) == "LAST_ADMIN"
+
+    second = make_profile(db, "second-admin@example.org")
+    second_role = make_member(db, building, second, role=MemberRole.BUILDING_ADMIN)
+    token = token_of(invite(client, as_admin, "replace", ["12"]))
+    second_role.status = MemberStatus.SUSPENDED  # meanwhile, the other admin is gone
+    db.commit()
+    accept = {"token": token, **CONTACT}
+    response = client.post("/api/invites/accept", json=accept, headers=bearer(resident.user_id))
+    assert code(response) == "LAST_ADMIN"
+
+    second_role.status = MemberStatus.ACTIVE
+    db.commit()
+    response = client.post("/api/invites/accept", json=accept, headers=bearer(resident.user_id))
+    assert response.status_code == 200, response.text
+    assert status_of(db, building, admin) == MemberStatus.LEFT
+    assert held(db, spots, "12") == {resident.user_id}
+
+
 def test_expired_invite(
     client: TestClient, db: Session, as_admin: dict[str, str], resident: Profile
 ) -> None:

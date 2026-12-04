@@ -98,6 +98,7 @@ CI is `.github/workflows/ci.yml`: ruff, then pytest against PostgreSQL 17. Depen
   - Don't import from `app/`.
   - Write encrypted columns as `sa.LargeBinary()`, and statuses as `sa.String(32)`.
   - Review autogenerate output by hand. It renders `app.db.types` and `sa.Enum`, and it drops `use_alter` foreign keys.
+- **Settings.** `app/config.py` reads the environment, then `.env`. An empty or blank value means unset. With `ENVIRONMENT=production`, startup fails on any missing or unsafe value. The guard that `ENVIRONMENT` is really `production` in production relies on Vercel's `VERCEL_ENV`: on any other host, set `ENVIRONMENT=production` yourself.
 - **Encrypted fields.** Anything that identifies a person, or links a person to a spot, uses `EncryptedText` or `EncryptedJSON`:
   - The context is `"<table>.<field>"`.
   - The column name ends in `_enc`.
