@@ -244,7 +244,8 @@ def usage(_: SystemAdmin, db: DbSession, now: Now) -> UsageOut:
 
     keys = [channel.value for channel in DEVICE_CHANNELS] + ["email"]
     sent = sa.or_(*(outcome(key) == "sent" for key in keys))
-    failed = sa.or_(*(outcome(key) == "failed" for key in keys))
+    # "too_large" isn't retried, but nothing reached the device: the admin should see it.
+    failed = sa.or_(*(outcome(key).in_(("failed", "too_large")) for key in keys))
     recent = Notification.created_at > now - timedelta(days=FAULT_DAYS)
     return UsageOut(
         database_bytes=database,

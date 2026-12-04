@@ -15,6 +15,8 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from app.notify.webpush import (
+    MAX_PLAINTEXT,
+    PayloadTooLarge,
     VapidKeys,
     b64url_decode,
     encrypt,
@@ -67,9 +69,12 @@ def test_every_message_gets_a_new_key_and_salt() -> None:
     assert first[21:86] != second[21:86]  # server public key
 
 
-def test_payload_must_fit_one_record() -> None:
-    with pytest.raises(ValueError):
-        encrypt(b"x" * 4096, UA_PUBLIC, AUTH)
+def test_payload_must_fit_one_message() -> None:
+    """RFC 8291 section 4: 3993 bytes of payload make a 4096-byte body."""
+    assert MAX_PLAINTEXT == 3993
+    assert len(encrypt(b"x" * 3993, UA_PUBLIC, AUTH)) == 4096
+    with pytest.raises(PayloadTooLarge):
+        encrypt(b"x" * 3994, UA_PUBLIC, AUTH)
 
 
 def test_vapid_header_is_a_valid_es256_token() -> None:

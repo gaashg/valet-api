@@ -15,6 +15,7 @@ Spot 7 belongs to owner7, spot 12 to owner12, and spot 15 to the booker.
 """
 
 import json
+import uuid
 from datetime import timedelta
 
 import pytest
@@ -263,6 +264,52 @@ def test_falls_back_to_telegram_when_push_fails(
     [row] = [r for r in rows(db) if r.kind == "booking_cancelled"]
     assert row.delivery == {"push": "failed", "telegram": "sent", "tries": 1, "state": "done"}
     assert len(channels.telegram_api.to("555")) == 1
+
+
+def test_a_payload_too_large_keeps_the_devices_and_goes_on_to_telegram(
+    client: TestClient,
+    clock: Clock,
+    db: Session,
+    people: dict,
+    spots: list[Spot],
+    channels: FakeChannels,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """CR-15: no device is dropped for it, and it isn't retried."""
+    device = subscribe(client, people["booker"])
+    connect_telegram(db, people["booker"], "555")
+    monkeypatch.setattr(notifications, "MAX_PLAINTEXT", 50)
+    free(db, spots[0], at(10), at(12))
+    booking_id = book(client, people["booker"], spots[0], at(10), at(12))
+    owner_cancels(client, people["owner7"], booking_id)
+
+    [row] = [r for r in rows(db) if r.kind == "booking_cancelled"]
+    assert row.delivery == {"push": "too_large", "telegram": "sent", "tries": 1, "state": "done"}
+    assert channels.push_service.to(device) == []
+    db.refresh(people["booker"])
+    assert [d["endpoint"] for d in people["booker"].push_subscriptions] == [device.endpoint]
+
+
+def test_the_largest_push_fits_one_message() -> None:
+    """The body is cut for push, by characters; the center keeps the whole text."""
+    from app.models import Notification
+    from app.notify.messages import KINDS, Action, Message
+
+    spec = max(KINDS.values(), key=lambda kind: len(kind.actions))
+    actions = tuple(
+        Action(key, "פעולה ארוכה " * 5, f"/{key}?id=" + "x" * 80) for key, _ in spec.actions
+    )
+    message = Message(
+        kind=spec,
+        title="ח" * 120,
+        body="👩‍👩‍👧‍👦" * 1000,
+        url="/" + "x" * 200,
+        actions=actions,
+    )
+    row = Notification(id=uuid.uuid4(), kind="booking_reminder")
+    payload = notifications.push_payload(row, message)
+    assert len(payload) <= notifications.MAX_PLAINTEXT
+    assert json.loads(payload)["body"].endswith("…")
 
 
 def test_only_the_preferred_channel_when_it_works(

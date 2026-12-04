@@ -36,6 +36,8 @@ app/
                    gen-vapid-keys, telegram-set-webhook, ...) and key rotation
                    (reencrypt-fields, rehash-emails)
   strings.py       every Hebrew UI string: errors, emails, notifications, bot replies
+  text.py          cut_text: shortens text without splitting a letter from its marks,
+                   an emoji sequence or a flag
   storage.py       Supabase Storage client for floor plans (private bucket, signed links)
   errors.py        the error model: ApiError(status, code) -> {"code", "message"}
   ratelimit.py     in-memory limits per address: every route, and the public guest routes

@@ -44,9 +44,10 @@ from app.models.enums import MemberRole, MemberStatus, NotificationChannel
 from app.notify import channels as channel_config
 from app.notify.messages import KINDS, Message, render, unreadable
 from app.notify.telegram import Button, TelegramBot, TelegramResult
-from app.notify.webpush import PushResult, PushSender, Subscription
+from app.notify.webpush import MAX_PLAINTEXT, PayloadTooLarge, PushResult, PushSender, Subscription
 from app.services.spots import active_residents_of
 from app.strings import TELEGRAM
+from app.text import cut_text
 from app.timeslots import DEFAULT_TIMEZONE, Interval
 
 log = logging.getLogger(__name__)
@@ -219,11 +220,15 @@ def _absolute(path: str) -> str:
     return get_settings().app_base_url.rstrip("/") + path
 
 
-def _push(profile: Profile, row: Notification, message: Message, sender: PushSender) -> str:
-    payload = json.dumps(
+# The notification center has the whole text, and a tap opens it.
+PUSH_BODY_CHARS = 200
+
+
+def push_payload(row: Notification, message: Message) -> bytes:
+    return json.dumps(
         {
             "title": message.title,
-            "body": message.body,
+            "body": cut_text(message.body, PUSH_BODY_CHARS),
             "url": message.url,
             "tag": str(row.id),
             "silent": message.kind.quiet,
@@ -233,12 +238,23 @@ def _push(profile: Profile, row: Notification, message: Message, sender: PushSen
         },
         ensure_ascii=False,
     ).encode()
+
+
+def _push(profile: Profile, row: Notification, message: Message, sender: PushSender) -> str:
+    payload = push_payload(row, message)
+    if len(payload) > MAX_PLAINTEXT:
+        # The same for every device, and the same next time: not a device's fault, and
+        # not worth a retry. The next channel still goes out.
+        log.warning("push payload too large: %d bytes, kind %s", len(payload), row.kind)
+        return PushResult.TOO_LARGE.value
     results = []
     kept = []
     for item in profile.push_subscriptions or []:
         subscription = Subscription(item["endpoint"], item["p256dh"], item["auth"])
         try:
             result = sender.send(subscription, payload, urgent=message.kind.urgent)
+        except PayloadTooLarge:
+            result = PushResult.TOO_LARGE
         except ValueError:  # keys that can't be used: drop this device
             result = PushResult.GONE
         results.append(result)
@@ -246,9 +262,10 @@ def _push(profile: Profile, row: Notification, message: Message, sender: PushSen
             kept.append(item)
     if len(kept) != len(profile.push_subscriptions or []):
         profile.push_subscriptions = kept or None
-    if PushResult.SENT in results:
-        return "sent"
-    return "failed" if PushResult.FAILED in results else "gone"
+    for result in (PushResult.SENT, PushResult.FAILED, PushResult.TOO_LARGE):
+        if result in results:
+            return result.value
+    return PushResult.GONE.value
 
 
 def _telegram(profile: Profile, chat_id: str, message: Message, bot: TelegramBot) -> str:

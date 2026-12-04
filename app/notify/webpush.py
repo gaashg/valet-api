@@ -29,6 +29,9 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 RECORD_SIZE = 4096
+# RFC 8291 section 4: a push service takes up to 4096 bytes of body. Less the header
+# (86), the tag (16) and the delimiter (1), that leaves 3993 bytes for the payload.
+MAX_PLAINTEXT = RECORD_SIZE - 86 - 16 - 1
 # The push service drops a message it can't deliver within this many seconds.
 TTL_SECONDS = 4 * 60 * 60
 TIMEOUT_SECONDS = 5.0
@@ -50,6 +53,10 @@ def _public_bytes(key: ec.EllipticCurvePrivateKey) -> bytes:
     return key.public_key().public_bytes(
         serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint
     )
+
+
+class PayloadTooLarge(ValueError):
+    """The payload doesn't fit one push message. Every device would refuse it."""
 
 
 def encrypt(
@@ -78,8 +85,8 @@ def encrypt(
     cek = _hkdf(salt, b"Content-Encoding: aes128gcm\x00", 16, ikm)
     nonce = _hkdf(salt, b"Content-Encoding: nonce\x00", 12, ikm)
 
-    if len(payload) + 1 + 16 > RECORD_SIZE:
-        raise ValueError("push payload too large for one record")
+    if len(payload) > MAX_PLAINTEXT:
+        raise PayloadTooLarge("push payload too large for one message")
     # 0x02 marks the last (and only) record. No padding.
     ciphertext = AESGCM(cek).encrypt(nonce, payload + b"\x02", None)
     header = salt + RECORD_SIZE.to_bytes(4, "big") + bytes([len(as_public)]) + as_public
@@ -124,6 +131,7 @@ class PushResult(StrEnum):
     SENT = "sent"
     GONE = "gone"  # the subscription expired or was revoked: remove it
     FAILED = "failed"  # try again later
+    TOO_LARGE = "too_large"  # no device can take it: no retry, and no device is dropped
 
 
 @dataclass(frozen=True)

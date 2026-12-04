@@ -196,6 +196,7 @@ def test_usage_counts_emails_faults_and_the_last_tick(
     sent(1, state="done", tries=1, email="sent")  # an email today
     sent(30, state="done", tries=1, email="sent")  # yesterday's: not today
     sent(48, state="done", tries=3, push="failed")  # failed
+    sent(48, state="done", tries=1, push="too_large")  # no device could take it (CR-15)
     sent(48, state="done", tries=1, push="failed", email="sent")  # reached them by email
     sent(240, state="done", tries=3, push="failed")  # failed, but over 7 days ago
     sent(2, state="retry", tries=1, telegram="failed")  # still retrying
@@ -205,7 +206,7 @@ def test_usage_counts_emails_faults_and_the_last_tick(
     assert body["storage_bytes"] is None  # plain PostgreSQL has no Supabase Storage
     assert body["active_users"] == 1  # without Supabase Auth: every profile
     assert body["emails_today"] == 1
-    assert body["notifications_failed"] == 1
+    assert body["notifications_failed"] == 2
     assert body["notifications_retrying"] == 1
     assert body["last_tick"] is None
 
