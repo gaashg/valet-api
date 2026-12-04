@@ -23,6 +23,7 @@ All commands run from this folder, through uv.
 
 - Ask before adding any dependency: every download needs approval.
 - Never run a migration against production without asking.
+- The web app's end-to-end tests start this API through `devtools/e2e_server.py`. A change to the seed or the fakes there can break them: run `npm run e2e` in `../parking-web`.
 
 ## Layout
 
@@ -63,7 +64,9 @@ migrations/        Alembic; versions/NNNN_<slug>.py
 ops/               what the admin runs by hand: tick-schedule.sql (pg_cron, once per
                    Supabase project), backup.md (backup setup, restore and the drill)
 vercel.json        the daily keepalive cron
-devtools/          local-only helpers: portable PostgreSQL, the license header tool
+devtools/          local-only helpers: portable PostgreSQL, the license header tool,
+                   e2e_server.py (the real API for the web app's Playwright tests, with
+                   the fakes below and /__e2e routes to reseed; never deployed)
 tests/             unit tests; tests/db/ needs PostgreSQL (marker: db)
   auth_helpers.py  signs test access tokens: bearer(user_id, aal="aal2")
   fake_gotrue.py   an in-memory Supabase Auth, through httpx.MockTransport
