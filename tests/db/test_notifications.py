@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session
 
 from app.models import Building, Profile, Spot
 from app.models.enums import MemberStatus
+from app.services.spots import assign
 from app.strings import TELEGRAM
 from tests.auth_helpers import bearer
 from tests.db.conftest import Clock, make_member, make_profile
@@ -148,6 +149,39 @@ def test_admin_cancel_tells_the_booker_and_the_owner(
     assert kinds(client, people["owner7"]) == ["spot_booking_cancelled", "spot_booked"]
     [item] = center(client, people["booker"])["items"]
     assert item["body"] == "היום 12:00–14:00. יש עבודות תחזוקה בחניון."
+
+
+@pytest.mark.parametrize("status", [MemberStatus.PENDING, MemberStatus.SUSPENDED])
+def test_only_active_owners_hear_and_show(
+    client: TestClient,
+    clock: Clock,
+    db: Session,
+    people: dict,
+    spots: list[Spot],
+    building: Building,
+    status: MemberStatus,
+) -> None:
+    """A pending member is assigned the spot they chose before approval (open issue 4),
+    and a suspended one keeps theirs. Neither is an owner to others until active (CR-1)."""
+    other = make_profile(db, "other@example.org", name="רון שחר")
+    make_member(db, building, other, status=status)
+    assign(db.get_one(Spot, spots[0].id), other.user_id)
+    db.commit()
+
+    free(db, spots[0], at(10), at(12))
+    booking_id = book(client, people["booker"], spots[0], at(10), at(12))
+    [item] = client.get("/api/bookings", headers=bearer(people["booker"].user_id)).json()[
+        "bookings"
+    ]
+    assert [owner["first_name"] for owner in item["owners"]] == ["נועה"]
+    response = client.post(
+        f"/api/admin/bookings/{booking_id}/cancel",
+        json={"reason": "maintenance"},
+        headers=bearer(people["admin"].user_id, aal="aal2"),
+    )
+    assert response.status_code == 200, response.text
+    assert kinds(client, people["owner7"]) == ["spot_booking_cancelled", "spot_booked"]
+    assert [row.kind for row in rows(db) if row.recipient_id == other.user_id] == []
 
 
 def test_withdrawing_booked_time_tells_the_booker(

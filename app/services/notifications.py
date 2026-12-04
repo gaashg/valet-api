@@ -44,7 +44,7 @@ from app.notify import channels as channel_config
 from app.notify.messages import KINDS, Message, render
 from app.notify.telegram import Button, TelegramBot, TelegramResult
 from app.notify.webpush import PushResult, PushSender, Subscription
-from app.services.spots import residents_of
+from app.services.spots import active_residents_of
 from app.strings import TELEGRAM
 from app.timeslots import DEFAULT_TIMEZONE, Interval
 
@@ -123,7 +123,7 @@ def _period(booking: Booking) -> dict[str, str]:
 def notify_spot_booked(db: Session, booking: Booking, spot: Spot, now: datetime) -> None:
     """To the spot's residents, unless they turned it off (design 10.2)."""
     content = {"spot": spot.number, **_period(booking)}
-    for profile in _profiles(db, residents_of(spot) - {booking.user_id}):
+    for profile in _profiles(db, active_residents_of(db, spot) - {booking.user_id}):
         if prefs_of(profile)["spot_booked"]:
             notify(
                 db,
@@ -138,7 +138,7 @@ def notify_spot_booked(db: Session, booking: Booking, spot: Spot, now: datetime)
 def notify_spot_vacated(db: Session, booking: Booking, spot: Spot, now: datetime) -> None:
     """ "החנייה שלי התפנתה" (design 7.7 item 4), to residents who turned it on."""
     content = {"spot": spot.number, "ended": now.isoformat()}
-    for profile in _profiles(db, residents_of(spot) - {booking.user_id}):
+    for profile in _profiles(db, active_residents_of(db, spot) - {booking.user_id}):
         if prefs_of(profile)["spot_vacated"]:
             notify(
                 db,
@@ -159,7 +159,7 @@ def notify_cancelled(
     if booking.user_id is not None:
         notify(db, booking.user_id, "booking_cancelled", content, building_id=building_id, now=now)
     if by_admin:
-        for owner in residents_of(spot) - {booking.user_id}:
+        for owner in active_residents_of(db, spot) - {booking.user_id}:
             notify(db, owner, "spot_booking_cancelled", content, building_id=building_id, now=now)
 
 

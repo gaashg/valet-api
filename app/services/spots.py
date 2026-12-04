@@ -38,7 +38,33 @@ def building_spots(db: Session, building_id: uuid.UUID, *, for_update: bool = Fa
 
 
 def residents_of(spot: Spot) -> set[uuid.UUID]:
+    """Everyone assigned to the spot, in any status. A pending member is assigned the
+    spots they chose before the admin approves (open issue 4), so anything shown to
+    other people, or sent to the owners, uses ``active_residents_of`` instead."""
     return {uuid.UUID(value) for value in spot.assigned_user_ids or []}
+
+
+def only_active(db: Session, building_id: uuid.UUID, ids: Iterable[uuid.UUID]) -> set[uuid.UUID]:
+    """The ids among these that are active members of the building."""
+    wanted = set(ids)
+    if not wanted:
+        return set()
+    return set(
+        db.scalars(
+            sa.select(Role.user_id).where(
+                Role.building_id == building_id,
+                Role.user_id.in_(wanted),
+                Role.status == MemberStatus.ACTIVE,
+            )
+        )
+    )
+
+
+def active_residents_of(db: Session, spot: Spot) -> set[uuid.UUID]:
+    """The spot's owners as others see them: residents who are active members.
+    Pending and suspended residents get no notifications about the spot, and bookers
+    never see their names or phones (design 6.1)."""
+    return only_active(db, spot.building_id, residents_of(spot))
 
 
 def spots_held_by(spots: Iterable[Spot], user_id: uuid.UUID) -> list[Spot]:

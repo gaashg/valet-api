@@ -45,7 +45,13 @@ from app.services.availability import (
     cut_window,
     occupancy,
 )
-from app.services.spots import building_spots, natural_key, residents_of
+from app.services.spots import (
+    active_residents_of,
+    building_spots,
+    natural_key,
+    only_active,
+    residents_of,
+)
 from app.timeslots import SLOT, Interval, ceil_slot, floor_slot
 
 EXCLUSION_VIOLATION = "23P01"
@@ -414,6 +420,8 @@ class MyBooking:
 
 
 def _owners(spot: Spot, booking: Booking, profiles: dict[uuid.UUID, Profile]) -> list[Profile]:
+    """The owners the booker sees. ``profiles`` holds only active residents, so a
+    pending or suspended resident's name and phone never show."""
     if not is_open(booking):
         return []
     return [profiles[r] for r in sorted(residents_of(spot)) if r in profiles]
@@ -423,7 +431,7 @@ def describe(
     db: Session, building: Building, booking: Booking, spot: Spot, now: datetime
 ) -> MyBooking:
     """One booking as its booker sees it."""
-    profiles = _profiles(db, residents_of(spot)) if is_open(booking) else {}
+    profiles = _profiles(db, active_residents_of(db, spot)) if is_open(booking) else {}
     return MyBooking(
         booking, spot, _owners(spot, booking, profiles), extend_limit(db, building, booking, now)
     )
@@ -444,7 +452,7 @@ def my_bookings(
         .order_by(sa.func.lower(Booking.period), Spot.id)
     ).all()
     owner_ids = {r for booking, spot in rows if is_open(booking) for r in residents_of(spot)}
-    profiles = _profiles(db, owner_ids)
+    profiles = _profiles(db, only_active(db, building.id, owner_ids))
     return [
         MyBooking(
             booking,
