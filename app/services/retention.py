@@ -175,21 +175,20 @@ def remove_departed(db: Session, now: datetime, auth_admin: AuthAdmin) -> int:
     """Residents who left over 30 days ago lose their place in the building. Those left
     with no building are deleted. Returns how many people were deleted."""
     cutoff = now - timedelta(days=DEPARTED_DAYS)
-    gone = list(
-        db.scalars(
-            sa.delete(Role)
-            .where(Role.status == MemberStatus.LEFT, Role.status_changed_at < cutoff)
-            .returning(Role.user_id)
-        )
-    )
-    db.commit()
+    departed = sa.and_(Role.status == MemberStatus.LEFT, Role.status_changed_at < cutoff)
+    people = list(db.scalars(sa.select(Role.user_id).where(departed).distinct()))
     deleted = 0
-    for user_id in sorted(set(gone)):
+    for user_id in sorted(people):
         profile = db.get(Profile, user_id)
-        if profile is None or profile.is_system_admin:
+        staying = db.scalar(
+            sa.select(Role.user_id).where(Role.user_id == user_id, sa.not_(departed)).limit(1)
+        )
+        if profile is None or profile.is_system_admin or staying:
+            # Still has a place somewhere (or runs the system): only the old roles go.
+            db.execute(sa.delete(Role).where(Role.user_id == user_id, departed))
+            db.commit()
             continue
-        if db.scalar(sa.select(Role.user_id).where(Role.user_id == user_id).limit(1)):
-            continue  # still in another building
+        # Auth first: if it fails, nothing here changed, and tomorrow finds them again.
         try:
             auth_admin().admin_delete_user(user_id)
         except RuntimeError:
@@ -197,11 +196,11 @@ def remove_departed(db: Session, now: datetime, auth_admin: AuthAdmin) -> int:
         except AuthServiceError as error:
             if error.status_code != 404:  # 404: already gone
                 log.warning("departed: auth delete failed: %s", error.status_code)
-                continue  # tried again tomorrow
+                continue
         except AuthServiceUnavailable:
             log.warning("departed: auth service unavailable")
-            break  # tried again tomorrow
-        db.delete(profile)
+            break
+        db.execute(sa.delete(Profile).where(Profile.user_id == user_id))  # roles cascade
         db.commit()
         deleted += 1
     return deleted

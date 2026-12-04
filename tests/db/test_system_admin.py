@@ -7,8 +7,10 @@
 #
 # Additional terms under Section 7(b): see the NOTICE file.
 
-"""The system admin's screen: global retention values and building admins (design 7.1,
-7.2 item 8)."""
+"""The system admin's screen: global retention values, building admins and usage (design
+7.1, 7.2 item 8, 10.3)."""
+
+from datetime import datetime, timedelta
 
 import httpx
 import pytest
@@ -16,10 +18,11 @@ import sqlalchemy as sa
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
-from app.models import AuditLog, Building, Profile, Role
+from app.models import AuditLog, Building, Notification, Profile, Role
 from app.models.enums import MemberRole, MemberStatus
 from tests.auth_helpers import bearer
-from tests.db.conftest import make_member, make_profile
+from tests.db.conftest import Clock, make_member, make_profile
+from tests.db.notify_helpers import tick
 
 pytestmark = pytest.mark.db
 
@@ -48,7 +51,9 @@ def role_of(db: Session, building: Building, profile: Profile) -> Role | None:
     )
 
 
-@pytest.mark.parametrize("path", ["/api/system/settings", "/api/system/buildings"])
+@pytest.mark.parametrize(
+    "path", ["/api/system/settings", "/api/system/buildings", "/api/system/usage"]
+)
 def test_only_the_system_admin_with_mfa(
     client: TestClient, db: Session, building: Building, system_admin: Profile, path: str
 ) -> None:
@@ -171,3 +176,39 @@ def test_remove_an_admin(
     role = role_of(db, building, admin)
     assert role is not None
     assert (role.role, role.status) == (MemberRole.RESIDENT, MemberStatus.ACTIVE)
+
+
+def test_usage_counts_emails_faults_and_the_last_tick(
+    client: TestClient, db: Session, clock: Clock, system_admin: Profile, as_system: dict
+) -> None:
+    def sent(hours_ago: float, **delivery: object) -> None:
+        db.add(
+            Notification(
+                recipient_id=system_admin.user_id,
+                kind="test",
+                content={},
+                delivery=delivery,
+                created_at=clock.now - timedelta(hours=hours_ago),
+            )
+        )
+        db.commit()
+
+    sent(1, state="done", tries=1, email="sent")  # an email today
+    sent(30, state="done", tries=1, email="sent")  # yesterday's: not today
+    sent(48, state="done", tries=3, push="failed")  # failed
+    sent(48, state="done", tries=1, push="failed", email="sent")  # reached them by email
+    sent(240, state="done", tries=3, push="failed")  # failed, but over 7 days ago
+    sent(2, state="retry", tries=1, telegram="failed")  # still retrying
+
+    body = client.get("/api/system/usage", headers=as_system).json()
+    assert body["database_bytes"] > 0
+    assert body["storage_bytes"] is None  # plain PostgreSQL has no Supabase Storage
+    assert body["active_users"] == 1  # without Supabase Auth: every profile
+    assert body["emails_today"] == 1
+    assert body["notifications_failed"] == 1
+    assert body["notifications_retrying"] == 1
+    assert body["last_tick"] is None
+
+    tick(client)
+    body = client.get("/api/system/usage", headers=as_system).json()
+    assert datetime.fromisoformat(body["last_tick"]) == clock.now
