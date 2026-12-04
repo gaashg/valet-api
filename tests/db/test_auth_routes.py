@@ -174,8 +174,8 @@ def test_signup_removes_the_auth_user_if_saving_the_profile_fails(
         raise RuntimeError("database went away")
 
     monkeypatch.setattr(Session, "commit", broken_commit)
-    with pytest.raises(RuntimeError):
-        client.post("/api/auth/signup", json={"email": EMAIL, "password": PASSWORD})
+    response = client.post("/api/auth/signup", json={"email": EMAIL, "password": PASSWORD})
+    assert (response.status_code, response.json()["code"]) == (500, "INTERNAL_ERROR")
     monkeypatch.undo()
     assert gotrue.users == {}
     assert profiles(db) == []

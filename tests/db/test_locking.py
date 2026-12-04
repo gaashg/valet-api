@@ -185,5 +185,5 @@ def test_other_database_errors_are_not_retried(
     monkeypatch.setattr(bookings, "book", broken)
     body = {"start": iso(at(10)), "end": iso(at(11))}
 
-    with pytest.raises(sa.exc.OperationalError):
-        client.post("/api/bookings", json=body, headers=bearer(people["booker"].user_id))
+    response = client.post("/api/bookings", json=body, headers=bearer(people["booker"].user_id))
+    assert (response.status_code, response.json()["code"]) == (500, "INTERNAL_ERROR")
