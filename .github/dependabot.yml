@@ -1,0 +1,19 @@
+# Weekly update pull requests (design 6.2: vulnerable dependencies). Minor and
+# patch updates come grouped in one pull request; major ones come one by one.
+version: 2
+updates:
+  - package-ecosystem: uv
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      minor-and-patch:
+        update-types: [minor, patch]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]

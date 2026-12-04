@@ -84,7 +84,7 @@ Notifications:
 - Never send from inside a transaction, and never let sending fail a request.
 - A channel without its settings is off (`get_channels()`). Tests always use `tests/fake_channels.py`.
 
-CI is `.github/workflows/ci.yml`: ruff, then pytest against PostgreSQL 17. `.github/workflows/backup.yml` is the weekly encrypted backup of production (`ops/backup.md`). The web repo's CI checks out this repo's `main` to check its generated API types, so an API change that alters `/api/openapi.json` needs `npm run gen:api` in the web repo.
+CI is `.github/workflows/ci.yml`: ruff, then pytest against PostgreSQL 17. Dependabot (`.github/dependabot.yml`) opens weekly update pull requests for uv and the actions. `.github/workflows/backup.yml` is the weekly encrypted backup of production (`ops/backup.md`). The web repo's CI checks out this repo's `main` to check its generated API types, so an API change that alters `/api/openapi.json` needs `npm run gen:api` in the web repo.
 
 ## Conventions
 
