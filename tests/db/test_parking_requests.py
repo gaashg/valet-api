@@ -276,14 +276,60 @@ def test_five_open_requests_at_most(client: TestClient, people) -> None:
     assert error(response) == "TOO_MANY_REQUESTS"
 
 
-def test_the_booking_limit_counts_what_is_asked(client: TestClient, people) -> None:
+def test_a_request_is_capped_at_the_booking_limit(
+    client: TestClient, db: Session, building: Building, people, spots: list[Spot]
+) -> None:
+    """As in booking (CR-16): as many as the limit still allows, and none past it."""
+    first = ask(client, people["booker"], quantity=5)
+    assert first["quantity"] == 4  # the building allows 4 open bookings
+    cancel(client, people["booker"], first["id"])
+
+    building.settings = {"max_future_bookings": 1}
+    db.commit()
+    free(db, spots[0], *TOMORROW)
+    book(client, people["booker"], spots[0], *TOMORROW)
     response = client.post(
         "/api/requests",
-        json={"start": iso(EVENING[0]), "end": iso(EVENING[1]), "quantity": 5},
+        json={"start": iso(EVENING[0]), "end": iso(EVENING[1]), "quantity": 1},
         headers=bearer(people["booker"].user_id),
     )
-    assert response.status_code == 429  # the building allows 4 open bookings
-    assert error(response) == "LIMIT_REACHED"
+    assert (response.status_code, error(response)) == (429, "LIMIT_REACHED")
+
+
+def test_an_offer_that_uses_the_last_of_the_limit_closes_the_request(
+    client: TestClient, db: Session, building: Building, people, spots: list[Spot]
+) -> None:
+    """CR-16: the requester booked elsewhere after asking. One more fits, then the
+    request closes as partial, and the next owner can't take them past the limit."""
+    building.settings = {"max_future_bookings": 2}
+    db.commit()
+    item = ask(client, people["booker"], quantity=2)
+    free(db, spots[0], *TOMORROW)
+    book(client, people["booker"], spots[0], *TOMORROW)
+
+    assert offer(client, people["owner12"], item["id"])["found"] == 1
+    assert get(client, people["booker"], item["id"])["status"] == "partial"
+    closed = offer(client, people["owner7"], item["id"], status=409)
+    assert closed["code"] == "REQUEST_CLOSED"
+    assert len(request_bookings(db, item["id"])) == 1
+
+
+def test_an_offer_past_the_limit_books_nothing_and_closes_the_request(
+    client: TestClient, db: Session, building: Building, people, spots: list[Spot]
+) -> None:
+    building.settings = {"max_future_bookings": 2}
+    db.commit()
+    item = ask(client, people["booker"], quantity=2)
+    free(db, spots[0], *TOMORROW)
+    book(client, people["booker"], spots[0], TOMORROW[0], TOMORROW[0] + timedelta(hours=1))
+    book(client, people["booker"], spots[0], TOMORROW[0] + timedelta(hours=1), TOMORROW[1])
+
+    assert offer(client, people["owner12"], item["id"], status=409)["code"] == "REQUEST_CLOSED"
+    assert get(client, people["booker"], item["id"])["status"] == "expired"
+    assert request_bookings(db, item["id"]) == []
+    db.expire_all()
+    windows = db.scalars(sa.select(Availability).where(Availability.spot_id == spots[1].id))
+    assert list(windows) == []  # the owner's time wasn't published either
 
 
 # --- answering -----------------------------------------------------------------------

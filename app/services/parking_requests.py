@@ -58,7 +58,7 @@ from app.services.availability import (
     occupancy,
     zone_of,
 )
-from app.services.bookings import BookingRequest, first_name, open_booking_count
+from app.services.bookings import BookingRequest, allowance_left, first_name
 from app.services.notifications import notify
 from app.services.spots import building_spots, natural_key, residents_of
 from app.strings import SOMEONE
@@ -479,16 +479,18 @@ def create(
     )
     if _open_count(db, building.id, user_id) >= MAX_OPEN:
         raise ApiError(429, "TOO_MANY_REQUESTS")
-    limit = building.effective_settings().max_future_bookings
-    if open_booking_count(db, building.id, user_id, now) + form.quantity > limit:
+    # Capped at what the future-bookings limit still allows, as in booking (CR-16).
+    allowed = allowance_left(db, building, user_id, now)
+    if allowed <= 0:
         raise ApiError(429, "LIMIT_REACHED")
+    quantity = min(form.quantity, allowed)
     taken = occupancy(db, building.id, period)
     free = [
         spot
         for spot in building_spots(db, building.id)
         if bookable_by(spot, user_id) and taken.is_free(spot.id, period)
     ]
-    if len(free) >= form.quantity:
+    if len(free) >= quantity:
         raise ApiError(409, "SPOTS_AVAILABLE")
 
     request = BuildingRequest(
@@ -498,7 +500,7 @@ def create(
         kind=RequestKind.PARKING,
         status=RequestStatus.OPEN,
         note=note,
-        quantity=form.quantity,
+        quantity=quantity,
         period=period.as_range(),
         for_guests=form.for_guests,
         events=[],
@@ -507,7 +509,7 @@ def create(
     db.flush()
     content = {
         "request": str(request.id),
-        "count": form.quantity,
+        "count": quantity,
         "name": _name(db, request),
         "start": period.start.isoformat(),
         "end": period.end.isoformat(),
@@ -630,12 +632,26 @@ def expire_requests(db: Session, now: datetime) -> int:
     return len(rows)
 
 
-def _after_booking(db: Session, request: BuildingRequest, now: datetime) -> int:
+def _after_booking(db: Session, building: Building, request: BuildingRequest, now: datetime) -> int:
+    """Close the request when it is filled, or when the requester may book no more.
+    The requester's role row is locked (CR-16)."""
     db.flush()
     found = _found_count(db, request)
     if found >= (request.quantity or 0):
         _close(db, request, RequestStatus.FILLED, now)
+    elif request.requester_id and allowance_left(db, building, request.requester_id, now) <= 0:
+        _close(db, request, RequestStatus.PARTIAL, now)
     return found
+
+
+def _lock_requester(db: Session, building: Building, request: BuildingRequest) -> None:
+    """The requester's role row, so offers and their own bookings are counted against
+    the limit one after the other (step 5 of app/services/locking.py)."""
+    db.execute(
+        sa.select(Role.id)
+        .where(Role.building_id == building.id, Role.user_id == request.requester_id)
+        .with_for_update()
+    )
 
 
 # --- answering -----------------------------------------------------------------------
@@ -668,6 +684,13 @@ def offer(
     spot = held_spot(db, building.id, user_id, spot_id)  # locked from here on
     if not spot.is_active:
         raise ApiError(409, "SPOT_INACTIVE")
+    _lock_requester(db, building, request)
+    if allowance_left(db, building, requester, now) <= 0:
+        # They booked elsewhere since asking (CR-16): the request can take no more.
+        found = _found_count(db, request)
+        _close(db, request, RequestStatus.PARTIAL if found else RequestStatus.EXPIRED, now)
+        db.commit()
+        raise ApiError(409, "REQUEST_CLOSED")
     period = _period(request)
     booked = occupancy(db, building.id, period, [spot.id]).booked[spot.id]
     if booked or not bookable_by(spot, requester):
@@ -692,7 +715,7 @@ def offer(
         raise ApiError(409, "SPOT_TAKEN") from None  # nothing is committed
     _add_offer(request, user_id, booking, now)
     _event(request, "booked", now, spot=spot.number)
-    found = _after_booking(db, request, now)
+    found = _after_booking(db, building, request, now)
     content = {
         "request": str(request.id),
         "spot": spot.number,
@@ -724,7 +747,7 @@ def book_published(
     if not spot_ids or len(spot_ids) > missing:
         raise ApiError(422, "VALIDATION_ERROR")
     period = _period(request)
-    _, booked = bookings.book(
+    result = bookings.book(
         db,
         building,
         user_id,
@@ -739,9 +762,9 @@ def book_published(
         now,
         commit=False,
     )
-    for booking in booked:
+    for booking in result.bookings:
         _event(request, "booked", now, spot=db.get_one(Spot, booking.spot_id).number)
-    _after_booking(db, request, now)
+    _after_booking(db, building, request, now)
     db.commit()
     return _view(db, request, RequestRole.REQUESTER, user_id, now)
 

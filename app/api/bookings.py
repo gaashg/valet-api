@@ -98,6 +98,7 @@ class BookOut(BaseModel):
     start: datetime
     end: datetime
     bookings: list[MyBookingOut]  # fewer than requested is still a success
+    limited: bool  # the future-bookings limit allowed fewer than requested
 
 
 class SpotBookingOut(BookingOut):
@@ -171,9 +172,10 @@ def _plain(db: DbSession, booking: Booking) -> BookingOut:
 def book(body: BookIn, member: ActiveMember, db: DbSession, now: Now) -> BookOut:
     """Book up to ``quantity`` spots for one period, at once (design 8.2).
 
-    Fewer than asked is a success: compare ``bookings`` with ``requested``. None at all
-    answers 409 SPOT_TAKEN, or 422 OUTSIDE_AVAILABILITY when the chosen spots were never
-    published for that time.
+    Fewer than asked is a success: compare ``bookings`` with ``requested``. ``limited``
+    says the future-bookings limit allowed fewer; with nothing left at all the answer is
+    429 LIMIT_REACHED. None booked answers 409 SPOT_TAKEN, or 422 OUTSIDE_AVAILABILITY
+    when the chosen spots were never published for that time.
     """
     request = service.BookingRequest(
         start=body.start,
@@ -182,13 +184,14 @@ def book(body: BookIn, member: ActiveMember, db: DbSession, now: Now) -> BookOut
         spot_ids=body.spot_ids,
         for_guest=body.for_guest,
     )
-    period, booked = service.book(db, member.building, member.user_id, request, now)
+    result = service.book(db, member.building, member.user_id, request, now)
     notifications.send_pending(db, now)
     return BookOut(
         requested=body.quantity,
-        start=period.start,
-        end=period.end,
-        bookings=[_one(db, member, booking, now) for booking in booked],
+        start=result.period.start,
+        end=result.period.end,
+        bookings=[_one(db, member, booking, now) for booking in result.bookings],
+        limited=result.limited,
     )
 
 

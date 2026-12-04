@@ -107,6 +107,13 @@ def open_booking_count(
     )
 
 
+def allowance_left(db: Session, building: Building, user_id: uuid.UUID, now: datetime) -> int:
+    """How many more open bookings the person may have (design 7.1). Lock their role row
+    first (app/services/locking.py), so two requests are counted one after the other."""
+    limit = building.effective_settings().max_future_bookings
+    return limit - open_booking_count(db, building.id, user_id, now)
+
+
 # --- booking -------------------------------------------------------------------------
 
 
@@ -120,6 +127,13 @@ class BookingRequest:
     request_id: uuid.UUID | None = None  # booked from a parking request (module 8)
 
 
+@dataclass(frozen=True)
+class Booked:
+    period: Interval
+    bookings: list[Booking]
+    limited: bool  # the allowance cut the quantity (CR-16)
+
+
 def book(
     db: Session,
     building: Building,
@@ -128,12 +142,14 @@ def book(
     now: datetime,
     *,
     commit: bool = True,
-) -> tuple[Interval, list[Booking]]:
+) -> Booked:
     """Design 8.2: book as many spots as possible, up to the quantity.
 
     The chosen spots come first. A chosen spot that someone else took first is skipped,
     and another spot that is free for the whole period is taken instead, in search
-    order. Fewer than asked is a success: the answer says how many were booked.
+    order. Fewer than asked is a success: the answer says how many were booked. The
+    quantity is capped at what the future-bookings limit still allows (design 7.6 item
+    3); only nothing left at all is LIMIT_REACHED.
     ``commit=False`` leaves the commit to a caller that changes more in the transaction.
     """
     period = booking_period(building, request.start, request.end, now)
@@ -168,15 +184,16 @@ def book(
     )
     if status != MemberStatus.ACTIVE:
         raise ApiError(403, "NOT_ACTIVE_MEMBER")
-    limit = building.effective_settings().max_future_bookings
-    if open_booking_count(db, building.id, user_id, now) + request.quantity > limit:
+    allowed = allowance_left(db, building, user_id, now)
+    if allowed <= 0:
         raise ApiError(429, "LIMIT_REACHED")
+    quantity = min(request.quantity, allowed)
     taken = occupancy(db, building.id, period, ranked)  # read again, under the lock
 
     initial = BookingStatus.ACTIVE if period.start <= now else BookingStatus.CONFIRMED
     booked: list[Booking] = []
     for spot_id in ranked:
-        if len(booked) == request.quantity:
+        if len(booked) == quantity:
             break
         spot = locked.get(spot_id)
         if spot is None or not bookable_by(spot, user_id) or not taken.is_free(spot_id, period):
@@ -214,7 +231,7 @@ def book(
         notifications.notify_spot_booked(db, booking, locked[booking.spot_id], now)
     if commit:
         db.commit()
-    return period, booked
+    return Booked(period, booked, limited=quantity < request.quantity)
 
 
 # --- changes to one booking ----------------------------------------------------------

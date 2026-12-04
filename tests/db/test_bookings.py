@@ -252,9 +252,11 @@ def test_booking_limits(
     assert error(book(client, booker, at(9, day=24), at(10, day=24))) == (422, "TOO_FAR_AHEAD")
     assert error(book(client, booker, at(4), at(5))) == (422, "IN_THE_PAST")
 
-    assert book(client, booker, at(9), at(10)).status_code == 200
-    assert error(book(client, booker, at(11), at(12), quantity=2)) == (429, "LIMIT_REACHED")
-    assert book(client, booker, at(11), at(12)).status_code == 200
+    first = book(client, booker, at(9), at(10))
+    assert first.status_code == 200 and first.json()["limited"] is False
+    # One more is allowed: two asked for, one booked (design 7.6 item 3, CR-16).
+    capped = book(client, booker, at(11), at(12), quantity=2).json()
+    assert (len(capped["bookings"]), capped["requested"], capped["limited"]) == (1, 2, True)
     assert error(book(client, booker, at(13), at(14))) == (429, "LIMIT_REACHED")
 
     clock.now = at(10)  # the first booking is over; it no longer counts
