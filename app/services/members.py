@@ -316,6 +316,23 @@ def _leave(
     )
 
 
+def leave_all(db: Session, user_id: uuid.UUID, *, reason: str, now: datetime) -> int:
+    """Disconnect a person from every building, as they act themselves (account deletion).
+    Returns the number of buildings."""
+    building_ids = list(
+        db.scalars(
+            sa.select(Role.building_id)
+            .where(Role.user_id == user_id, Role.status != MemberStatus.LEFT)
+            .order_by(Role.building_id)
+        )
+    )
+    for building_id in building_ids:
+        spots = building_spots(db, building_id, for_update=True)  # spots, then the role
+        building = db.get_one(Building, building_id)
+        _leave(db, building, spots, user_id, actor_id=user_id, reason=reason, now=now)
+    return len(building_ids)
+
+
 def change_status(
     db: Session,
     building_id: uuid.UUID,

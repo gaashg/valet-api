@@ -49,6 +49,14 @@ def test_grant_system_admin(
     assert "dana" not in capsys.readouterr().out
 
 
+def test_revoke_system_admin(run, db: Session, resident: Profile) -> None:
+    assert run("revoke-system-admin", "dana@example.org") == 1  # not the system admin
+    assert run("grant-system-admin", "dana@example.org") == 0
+    assert run("revoke-system-admin", "dana@example.org") == 0
+    db.refresh(resident)
+    assert not resident.is_system_admin
+
+
 def test_make_building_admin(run, db: Session, resident: Profile, building: Building) -> None:
     make_member(db, building, resident, status=MemberStatus.PENDING)
     assert run("make-building-admin", "dana@example.org", str(building.id)) == 0

@@ -82,6 +82,15 @@ def grant_system_admin(db: Session, email: str) -> str:
     return f"user {profile.user_id} is now the system admin; log in with two-factor to use it"
 
 
+def revoke_system_admin(db: Session, email: str) -> str:
+    profile = find_profile(db, email)
+    if profile is None or not profile.is_system_admin:
+        raise CliError("no system admin with this email")
+    profile.is_system_admin = False
+    audit.record(db, action="system_admin.revoke", entity="profile", entity_id=profile.user_id)
+    return f"user {profile.user_id} is no longer the system admin"
+
+
 def make_building_admin(db: Session, email: str, building_id: uuid.UUID) -> str:
     profile = find_profile(db, email)
     if profile is None:
@@ -155,6 +164,8 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--floor")
     p = sub.add_parser("grant-system-admin")
     p.add_argument("email")
+    p = sub.add_parser("revoke-system-admin", help="before deleting the system admin's account")
+    p.add_argument("email")
     p = sub.add_parser("make-building-admin")
     p.add_argument("email")
     p.add_argument("building_id", type=uuid.UUID)
@@ -199,6 +210,8 @@ def main(
                     message = add_spots(db, args.building_id, args.numbers, args.floor)
                 case "grant-system-admin":
                     message = grant_system_admin(db, args.email)
+                case "revoke-system-admin":
+                    message = revoke_system_admin(db, args.email)
                 case _:
                     message = make_building_admin(db, args.email, args.building_id)
             db.commit()

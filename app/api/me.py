@@ -8,17 +8,21 @@
 # Additional terms under Section 7(b): see the NOTICE file.
 
 import uuid
+from typing import Annotated
 
 import sqlalchemy as sa
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.auth.access import CurrentCaller, DbSession
+from app.auth.gotrue import GoTrueClient, get_gotrue
 from app.errors import error_responses
 from app.models import Building, Role
 from app.models.enums import MemberRole, MemberStatus
+from app.services import deletion, notifications
 from app.services.spots import building_spots, spot_numbers, spots_held_by
+from app.timeslots import Now
 
 router = APIRouter(tags=["me"])
 
@@ -74,3 +78,18 @@ def me(caller: CurrentCaller, db: DbSession) -> MeOut:
         aal=caller.principal.aal,
         memberships=memberships,
     )
+
+
+@router.delete("/me", status_code=204, responses=error_responses(401, 403, 409, 503))
+def delete_me(
+    caller: CurrentCaller,
+    db: DbSession,
+    gotrue: Annotated[GoTrueClient, Depends(get_gotrue)],
+    now: Now,
+) -> None:
+    """Delete my account (design 6.6): leave every building, then delete the profile here
+    and the user in Supabase Auth. Allowed in every status. Past bookings stay, unlinked."""
+    deletion.delete_account(
+        db, caller.user_id, has_mfa=caller.principal.has_mfa, gotrue=gotrue, now=now
+    )
+    notifications.send_pending(db, now)  # cancelled bookings tell the other side

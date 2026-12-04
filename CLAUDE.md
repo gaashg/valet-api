@@ -47,7 +47,8 @@ app/
                    ending: reminders and overstay in the tick; occupied: "my spot is
                    taken" reports; parking_requests: asking the building for spots;
                    guests: guest links, "חניתי כאן" and "פיניתי" without an account;
-                   attempts: login, code and auth-email limits, counted in rate_hits)
+                   attempts: login, code and auth-email limits, counted in rate_hits;
+                   deletion: a person deleting their own account)
   notify/          channel senders: Web Push by hand (RFC 8291/8292), the Telegram
                    bot, get_channels(); messages.py renders a notification's text
   timeslots.py     the clock (get_now, which tests replace), 10-minute slots, interval
