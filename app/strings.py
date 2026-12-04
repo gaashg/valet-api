@@ -263,7 +263,14 @@ NOTIFICATIONS: dict[str, dict[str, str]] = {
         "title": "הודעה מהוועד",
         "body": "{text}",
     },
+    # To the system admin (design 13, "operations"); {jobs} are the jobs' code names.
+    "tick_failed": {
+        "title": "משימה מתוזמנת נכשלה",
+        "body": "נכשלו: {jobs}. הפרטים ביומן של Vercel.",
+    },
 }
+# A stored notification that no longer renders, in the notification center.
+NOTIFICATION_UNREADABLE = {"title": "התראה", "body": "אי אפשר להציג את התוכן של ההתראה הזו."}
 
 # Counts in words, for "אחת מתוך שתיים". Larger counts are written as digits.
 COUNT_WORDS = ("אחת", "שתיים", "שלוש", "ארבע", "חמש", "שש", "שבע", "שמונה", "תשע", "עשר")

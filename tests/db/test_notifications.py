@@ -24,6 +24,8 @@ from sqlalchemy.orm import Session
 
 from app.models import Building, Profile, Spot
 from app.models.enums import MemberStatus
+from app.services import notifications
+from app.services.notifications import OUTBOX, notify
 from app.services.spots import assign
 from app.strings import TELEGRAM
 from tests.auth_helpers import bearer
@@ -325,10 +327,75 @@ def test_a_crash_while_sending_loses_nothing(
         patch.setattr(channels.channels.push, "send", broken)
         book(client, people["booker"], spots[0], at(10), at(12))  # the booking still succeeds
     [row] = rows(db)
-    assert row.delivery == {}
+    assert row.delivery == {"tries": 1, "state": "retry", "error": "exception"}
 
     assert tick(client)["notifications_sent"] == 1
     assert len(channels.push_service.to(device)) == 1
+    [row] = rows(db)
+    assert row.delivery == {"push": "sent", "tries": 2, "state": "done"}
+
+
+def test_each_row_is_committed_before_the_next(
+    client: TestClient,
+    clock: Clock,
+    db: Session,
+    people: dict,
+    spots: list[Spot],
+    channels: FakeChannels,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The tick dies on the 3rd of 5 rows: the first 2 stay sent, and the next tick sends
+    only the other 3 (CR-7)."""
+    device = subscribe(client, people["owner7"])
+    assert channels.channels.push is not None
+    for hour in range(5):
+        notify(db, people["owner7"].user_id, "test", {}, building_id=None, now=at(hour))
+    db.commit()
+    db.info.pop(OUTBOX, None)
+    db.expire_all()  # the profile now has the device the client added
+    real_send = channels.channels.push.send
+    calls = []
+
+    class Killed(BaseException):  # like the function being stopped: no handler catches it
+        pass
+
+    def dying(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 3:
+            raise Killed
+        return real_send(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(channels.channels.push, "send", dying)
+        with pytest.raises(Killed):
+            notifications.deliver_due(db, at(5))
+    db.rollback()
+    assert [row.delivery.get("state") for row in rows(db)] == ["done", "done", None, None, None]
+    assert notifications.deliver_due(db, at(5)) == 3
+    assert len(channels.push_service.to(device)) == 5
+
+
+def test_a_row_that_does_not_render_is_skipped(
+    client: TestClient, clock: Clock, db: Session, people: dict, channels: FakeChannels
+) -> None:
+    """A template change can leave older rows without a key it needs (CR-6)."""
+    device = subscribe(client, people["owner7"])
+    user = people["owner7"].user_id
+    notify(db, user, "spot_booked", {"no": "spot"}, building_id=None, now=at(0))
+    notify(db, user, "test", {}, building_id=None, now=at(1))
+    db.commit()
+    db.info.pop(OUTBOX, None)
+    db.expire_all()
+
+    assert notifications.deliver_due(db, at(2)) == 2
+    broken, good = rows(db)
+    assert broken.delivery == {"tries": 1, "state": "done", "error": "unreadable"}
+    assert good.delivery["state"] == "done"
+    assert len(channels.push_service.to(device)) == 1
+    assert notifications.deliver_due(db, at(2)) == 0
+
+    items = center(client, people["owner7"])["items"]
+    assert [item["title"] for item in items] == ["התראת בדיקה", "התראה"]
 
 
 def test_a_gone_device_and_a_blocked_bot_are_unlinked(

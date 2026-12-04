@@ -15,6 +15,9 @@ Sending is synchronous and quick: the Send Email hook has to answer Supabase wit
 
 import smtplib
 import ssl
+import threading
+from collections.abc import Iterator
+from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
 from email.message import EmailMessage
 from email.utils import formataddr, make_msgid
 from functools import cache
@@ -41,6 +44,8 @@ class GmailMailer:
         self._address = address
         self._password = app_password
         self._from_name = from_name
+        # One mailer serves every request thread, so a batch's connection is per thread.
+        self._local = threading.local()
 
     def build(self, to: str, email: RenderedEmail) -> EmailMessage:
         message = EmailMessage()
@@ -52,13 +57,54 @@ class GmailMailer:
         message.add_alternative(email.html, subtype="html")
         return message
 
-    def send(self, to: str, email: RenderedEmail) -> None:
+    def _connect(self) -> smtplib.SMTP_SSL:
         context = ssl.create_default_context()
-        with smtplib.SMTP_SSL(
-            SMTP_HOST, SMTP_PORT, timeout=SMTP_TIMEOUT_SECONDS, context=context
-        ) as smtp:
+        smtp = smtplib.SMTP_SSL(SMTP_HOST, SMTP_PORT, timeout=SMTP_TIMEOUT_SECONDS, context=context)
+        try:
             smtp.login(self._address, self._password)
-            smtp.send_message(self.build(to, email))
+        except BaseException:
+            smtp.close()
+            raise
+        return smtp
+
+    @contextmanager
+    def session(self) -> Iterator[None]:
+        """Sends inside share one login, opened at the first send (CR-7). Gmail limits
+        logins, and each one costs a TLS handshake."""
+        if getattr(self._local, "open", False):  # already inside one
+            yield
+            return
+        self._local.open = True
+        try:
+            yield
+        finally:
+            self._local.open = False
+            smtp, self._local.smtp = getattr(self._local, "smtp", None), None
+            if smtp is not None:
+                with suppress(Exception):
+                    smtp.quit()
+
+    def send(self, to: str, email: RenderedEmail) -> None:
+        message = self.build(to, email)
+        if not getattr(self._local, "open", False):
+            with self._connect() as smtp:
+                smtp.send_message(message)
+            return
+        smtp = getattr(self._local, "smtp", None)
+        if smtp is not None:
+            try:
+                smtp.send_message(message)
+                return
+            except smtplib.SMTPServerDisconnected:  # idle too long; log in again once
+                self._local.smtp = None
+        self._local.smtp = smtp = self._connect()
+        try:
+            smtp.send_message(message)
+        except BaseException:
+            self._local.smtp = None
+            with suppress(Exception):
+                smtp.close()
+            raise
 
 
 class UnconfiguredMailer:
@@ -66,6 +112,12 @@ class UnconfiguredMailer:
 
     def send(self, to: str, email: RenderedEmail) -> None:
         raise MailNotConfigured("GMAIL_ADDRESS and GMAIL_APP_PASSWORD are not set")
+
+
+def batch(mailer: Mailer) -> AbstractContextManager[None]:
+    """One login for several emails, where the mailer keeps a connection."""
+    session = getattr(mailer, "session", None)
+    return session() if session is not None else nullcontext()
 
 
 @cache

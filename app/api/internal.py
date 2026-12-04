@@ -15,6 +15,8 @@ Not part of the public API document.
 import hmac
 import logging
 import uuid
+from collections.abc import Callable
+from datetime import datetime
 from typing import Annotated, Any
 from urllib.parse import urlencode
 
@@ -22,6 +24,7 @@ import sqlalchemy as sa
 from fastapi import APIRouter, Depends, Header, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ValidationError
+from sqlalchemy.orm import Session
 
 from app.auth.access import DbSession
 from app.auth.gotrue import get_gotrue
@@ -149,26 +152,56 @@ def auth_admin() -> retention.AuthAdmin:
     return get_gotrue
 
 
+Job = Callable[[Session, datetime, retention.AuthAdmin], int]
+
+# In order. Each one commits its own work.
+TICK_JOBS: list[tuple[str, Job]] = [
+    ("rules_expanded", lambda db, now, _: expand_due_rules(db, now)),
+    ("bookings_started", lambda db, now, _: start_due_bookings(db, now)),
+    ("reminders", lambda db, now, _: ending.remind_ending(db, now)),
+    ("ended", lambda db, now, _: ending.remind_ended(db, now)),
+    ("overstays", lambda db, now, _: ending.mark_overstays(db, now)),
+    ("next_warned", lambda db, now, _: ending.warn_next_bookers(db, now)),
+    ("overstays_closed", lambda db, now, _: ending.close_old_overstays(db, now)),
+    ("reports_expired", lambda db, now, _: occupied.expire_reports(db, now)),
+    ("requests_closed", lambda db, now, _: parking_requests.expire_requests(db, now)),
+    ("purged", retention.daily),
+    ("notifications_sent", lambda db, now, _: notifications.deliver_due(db, now)),
+]
+
+
 @router.post("/tick", dependencies=[Depends(require_internal_secret)])
 def tick(
     db: DbSession, now: Now, auth: Annotated[retention.AuthAdmin, Depends(auth_admin)]
-) -> dict[str, int]:
+) -> dict[str, int | str]:
     """Called every 5 minutes. Each job is safe to run twice and catches up on its own.
-    The daily jobs run in the first tick after 02:00 in Israel."""
+    The daily jobs run in the first tick after 02:00 in Israel.
+
+    A job that fails doesn't stop the others (CR-6). Its answer is "failed", the healthy
+    heartbeat doesn't move, and the system admins hear, once an hour at most (design 13).
+    """
     retention.heartbeat(db, now)
-    return {
-        "rules_expanded": expand_due_rules(db, now),
-        "bookings_started": start_due_bookings(db, now),
-        "reminders": ending.remind_ending(db, now),
-        "ended": ending.remind_ended(db, now),
-        "overstays": ending.mark_overstays(db, now),
-        "next_warned": ending.warn_next_bookers(db, now),
-        "overstays_closed": ending.close_old_overstays(db, now),
-        "reports_expired": occupied.expire_reports(db, now),
-        "requests_closed": parking_requests.expire_requests(db, now),
-        "purged": retention.daily(db, now, auth),
-        "notifications_sent": notifications.deliver_due(db, now),
-    }
+    result: dict[str, int | str] = {}
+    failed: list[str] = []
+    for name, job in TICK_JOBS:
+        try:
+            result[name] = job(db, now, auth)
+        except Exception as error:
+            db.rollback()
+            log.error("tick job %s failed (%s)", name, type(error).__name__)
+            result[name] = "failed"
+            failed.append(name)
+    if not failed:
+        retention.heartbeat(db, now, retention.HEALTHY_KEY)
+        return result
+    try:
+        notifications.notify_system_admins(db, "tick_failed", {"jobs": ", ".join(failed)}, now)
+        db.commit()
+        notifications.send_pending(db, now)
+    except Exception as error:
+        db.rollback()
+        log.error("telling the system admin failed (%s)", type(error).__name__)
+    return result
 
 
 @router.get("/keepalive", dependencies=[Depends(require_internal_secret)])

@@ -161,6 +161,69 @@ def test_the_tick_purges_once_a_day(
     assert tick(client)["purged"] == 0  # already ran today
 
 
+def test_a_failing_job_does_not_stop_the_others(
+    client: TestClient,
+    db: Session,
+    clock: Clock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """CR-6: the other jobs run, the healthy heartbeat stays, and the system admins hear
+    once an hour."""
+    admin = make_profile(db, "system@example.org")
+    admin.is_system_admin = True
+    db.commit()
+    assert "failed" not in tick(client).values()
+    db.expire_all()
+    healthy = retention.last_tick(db, retention.HEALTHY_KEY)
+    assert healthy == clock.now
+
+    def broken(db, now, auth):
+        raise RuntimeError("bug")
+
+    jobs = [(name, broken if name == "overstays" else job) for name, job in internal.TICK_JOBS]
+    monkeypatch.setattr(internal, "TICK_JOBS", jobs)
+    for _ in range(2):
+        clock.now += timedelta(minutes=5)
+        result = tick(client)
+        assert result["overstays"] == "failed"
+        assert result["notifications_sent"] == 0  # ran after it
+    db.expire_all()
+    assert retention.last_tick(db) == clock.now
+    assert retention.last_tick(db, retention.HEALTHY_KEY) == healthy
+    alerts = db.scalars(sa.select(Notification).where(Notification.kind == "tick_failed")).all()
+    assert [(row.recipient_id, row.content) for row in alerts] == [
+        (admin.user_id, {"jobs": "overstays"})
+    ]
+    assert alerts[0].delivery["state"] == "done"  # sent at once, not by a later job
+    clock.now += timedelta(hours=1)
+    tick(client)
+    assert db.scalar(sa.select(sa.func.count()).where(Notification.kind == "tick_failed")) == 2
+
+
+def test_failed_daily_jobs_run_again_an_hour_later(
+    client: TestClient, db: Session, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runs = []
+    real = retention.remove_departed
+
+    def flaky(*args):
+        runs.append(clock.now)
+        if len(runs) == 1:
+            raise RuntimeError("Supabase Auth is down")
+        return real(*args)
+
+    monkeypatch.setattr(retention, "remove_departed", flaky)
+    clock.now = at(0.1)
+    assert tick(client)["purged"] == "failed"
+    clock.now = at(0.5)
+    tick(client)  # not every 5 minutes
+    clock.now = at(1.1)
+    assert tick(client)["purged"] == 0
+    clock.now = at(5)
+    tick(client)  # and still once a day
+    assert runs == [at(0.1), at(1.1)]
+
+
 # --- purging ---------------------------------------------------------------------------
 
 

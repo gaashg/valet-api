@@ -37,11 +37,12 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
+from app.mail.sender import batch as mail_batch
 from app.mail.templates import render as render_email
 from app.models import Booking, Building, Notification, Profile, Role, Spot
 from app.models.enums import MemberRole, MemberStatus, NotificationChannel
 from app.notify import channels as channel_config
-from app.notify.messages import KINDS, Message, render
+from app.notify.messages import KINDS, Message, render, unreadable
 from app.notify.telegram import Button, TelegramBot, TelegramResult
 from app.notify.webpush import PushResult, PushSender, Subscription
 from app.services.spots import active_residents_of
@@ -175,6 +176,15 @@ def notify_admins(db: Session, building_id: uuid.UUID, kind: str, now: datetime)
         notify(db, admin_id, kind, {}, building_id=building_id, now=now)
 
 
+def notify_system_admins(db: Session, kind: str, content: dict[str, Any], now: datetime) -> None:
+    """At most one of a kind an hour to each system admin, so a job that keeps failing
+    doesn't fill their phone."""
+    admins = db.scalars(sa.select(Profile.user_id).where(Profile.is_system_admin))
+    for admin_id in admins:
+        key = f"{kind}:{admin_id}:{now:%Y%m%d%H}"
+        notify(db, admin_id, kind, content, building_id=None, now=now, dedupe_key=key)
+
+
 # --- sending -------------------------------------------------------------------------
 
 
@@ -279,11 +289,15 @@ def deliver(db: Session, row: Notification, now: datetime, *, every_channel: boo
     """
     channels = channel_config.get_channels()
     record: dict[str, Any] = dict(row.delivery or {})
+    record.pop("error", None)  # an earlier try that raised
     profile = db.get(Profile, row.recipient_id)
     if profile is None:
         row.delivery = {**record, "state": "done"}
         return
-    message = message_of(db, row, now)
+    try:
+        message = message_of(db, row, now)
+    except Exception as error:
+        raise Unreadable from error
     retry = False
     if not any(record.get(channel) == "sent" for channel in DEVICE_CHANNELS):
         for channel in connected(profile, channels):
@@ -313,17 +327,66 @@ def deliver(db: Session, row: Notification, now: datetime, *, every_channel: boo
     row.delivery = record
 
 
-def _claim(db: Session, condition: sa.ColumnElement[bool], limit: int) -> list[Notification]:
-    """Rows to send, locked so that a tick and a request never send the same one."""
-    return list(
-        db.scalars(
-            sa.select(Notification)
-            .where(condition)
-            .order_by(Notification.created_at)
-            .limit(limit)
-            .with_for_update(skip_locked=True)
-        )
+class Unreadable(Exception):
+    """A stored notification that doesn't decrypt or render. It fails the same way on
+    every try, so it is never tried again."""
+
+
+def _claim_one(
+    db: Session, condition: sa.ColumnElement[bool], skip: set[uuid.UUID]
+) -> uuid.UUID | None:
+    """The next row to send, locked until the caller commits, so that a tick and a
+    request never send the same one. One at a time: a commit releases every lock the
+    transaction holds (CR-6, CR-7). Only the id, so a row that doesn't decrypt is
+    caught by the caller."""
+    query = sa.select(Notification.id).where(condition)
+    if skip:
+        query = query.where(Notification.id.not_in(skip))
+    return db.scalar(
+        query.order_by(Notification.created_at).limit(1).with_for_update(skip_locked=True)
     )
+
+
+def _failed(db: Session, row_id: uuid.UUID, error: Exception) -> None:
+    """Record a delivery that raised: a try like any failed one, or the end of it."""
+    log.error("delivering a notification failed (%s)", type(error).__name__)
+    record = dict(
+        db.scalar(sa.select(Notification.delivery).where(Notification.id == row_id)) or {}
+    )
+    record["tries"] = record.get("tries", 0) + 1
+    final = isinstance(error, Unreadable) or record["tries"] >= MAX_TRIES
+    record["state"] = "done" if final else "retry"
+    record["error"] = "unreadable" if isinstance(error, Unreadable) else "exception"
+    db.execute(
+        sa.update(Notification)
+        .where(Notification.id == row_id)
+        .values(delivery=record)
+        .execution_options(synchronize_session=False)
+    )
+    db.commit()
+
+
+def _deliver_each(db: Session, condition: sa.ColumnElement[bool], limit: int, now: datetime) -> int:
+    """Claim, deliver and commit one row at a time, so a crash loses nothing and sends
+    nothing twice, and one bad row doesn't hold up the rest."""
+    tried: set[uuid.UUID] = set()
+    with mail_batch(channel_config.get_channels().mailer):
+        while len(tried) < limit:
+            row_id = _claim_one(db, condition, tried)
+            if row_id is None:
+                break
+            tried.add(row_id)
+            try:
+                try:
+                    row = db.get_one(Notification, row_id, populate_existing=True)
+                except Exception as error:
+                    raise Unreadable from error
+                deliver(db, row, now)
+                db.commit()
+            except Exception as error:
+                db.rollback()
+                _failed(db, row_id, error)
+    return len(tried)
 
 
 def _due(now: datetime) -> sa.ColumnElement[bool]:
@@ -341,19 +404,13 @@ def send_pending(db: Session, now: datetime, limit: int | None = None) -> None:
         ids = ids[:limit]
     if not ids:
         return
+    condition = sa.and_(
+        Notification.id.in_(ids),
+        Notification.delivery == sa.text("'{}'::jsonb"),
+        _due(now),
+    )
     try:
-        rows = _claim(
-            db,
-            sa.and_(
-                Notification.id.in_(ids),
-                Notification.delivery == sa.text("'{}'::jsonb"),
-                _due(now),
-            ),
-            len(ids),
-        )
-        for row in rows:
-            deliver(db, row, now)
-        db.commit()
+        _deliver_each(db, condition, len(ids), now)
     except Exception as error:  # the tick retries; the action itself already succeeded
         db.rollback()
         log.error("sending notifications failed (%s)", type(error).__name__)
@@ -362,24 +419,17 @@ def send_pending(db: Session, now: datetime, limit: int | None = None) -> None:
 def deliver_due(db: Session, now: datetime, limit: int = 50) -> int:
     """The tick: new ones that weren't sent (held, or the request failed), and retries."""
     state = Notification.delivery["state"].astext
-    rows = _claim(
-        db,
-        sa.and_(
-            _due(now),
-            # A day after it was due: a held one (request hours) counts from its release.
-            sa.func.coalesce(Notification.deliver_after, Notification.created_at)
-            > now - timedelta(days=1),
-            sa.or_(
-                Notification.delivery == sa.text("'{}'::jsonb"),
-                sa.and_(state == "retry", Notification.created_at > now - RETRY_FOR),
-            ),
+    condition = sa.and_(
+        _due(now),
+        # A day after it was due: a held one (request hours) counts from its release.
+        sa.func.coalesce(Notification.deliver_after, Notification.created_at)
+        > now - timedelta(days=1),
+        sa.or_(
+            Notification.delivery == sa.text("'{}'::jsonb"),
+            sa.and_(state == "retry", Notification.created_at > now - RETRY_FOR),
         ),
-        limit,
     )
-    for row in rows:
-        deliver(db, row, now)
-        db.commit()  # one at a time: a crash later doesn't send these again
-    return len(rows)
+    return _deliver_each(db, condition, limit, now)
 
 
 def send_test(db: Session, profile: Profile, now: datetime) -> dict[str, str] | None:
@@ -421,7 +471,17 @@ def center(db: Session, user_id: uuid.UUID, now: datetime) -> list[CenterItem]:
         .order_by(Notification.created_at.desc())
         .limit(CENTER_LIMIT)
     )
-    return [CenterItem(row, message_of(db, row, now)) for row in rows]
+    return [CenterItem(row, _readable(db, row, now)) for row in rows]
+
+
+def _readable(db: Session, row: Notification, now: datetime) -> Message:
+    """One row that doesn't render (an older content after a template change) shouldn't
+    hide the rest of the list (CR-6)."""
+    try:
+        return message_of(db, row, now)
+    except Exception as error:
+        log.error("rendering a notification failed (%s)", type(error).__name__)
+        return unreadable()
 
 
 def unread_count(db: Session, user_id: uuid.UUID, now: datetime) -> int:

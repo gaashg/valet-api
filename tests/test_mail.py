@@ -20,6 +20,7 @@ from app.mail.sender import (
     GmailMailer,
     MailNotConfigured,
     UnconfiguredMailer,
+    batch,
     get_mailer,
 )
 from app.mail.templates import render
@@ -72,6 +73,8 @@ class FakeSMTP:
         self.host, self.port, self.kwargs = host, port, kwargs
         self.logged_in: tuple[str, str] | None = None
         self.sent: list[Any] = []
+        self.dropped = False
+        self.closed = False
         FakeSMTP.instances.append(self)
 
     def __enter__(self) -> "FakeSMTP":
@@ -84,7 +87,15 @@ class FakeSMTP:
         self.logged_in = (user, password)
 
     def send_message(self, message: Any) -> None:
+        if self.dropped:
+            raise smtplib.SMTPServerDisconnected("idle")
         self.sent.append(message)
+
+    def quit(self) -> None:
+        self.closed = True
+
+    def close(self) -> None:
+        self.closed = True
 
 
 def test_gmail_send_uses_tls_and_short_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -99,6 +110,28 @@ def test_gmail_send_uses_tls_and_short_timeout(monkeypatch: pytest.MonkeyPatch) 
     assert smtp.kwargs["context"] is not None
     assert smtp.logged_in == ("system@gmail.com", "pw")
     assert len(smtp.sent) == 1
+
+
+def test_a_session_logs_in_once_for_many_emails(monkeypatch: pytest.MonkeyPatch) -> None:
+    FakeSMTP.instances.clear()
+    monkeypatch.setattr(smtplib, "SMTP_SSL", FakeSMTP)
+    mailer = GmailMailer("system@gmail.com", "pw", "Shcheniya")
+    email = render("magiclink", link=LINK, code="1")
+    with batch(mailer):
+        mailer.send("dana@example.org", email)
+        mailer.send("avi@example.org", email)
+        FakeSMTP.instances[0].dropped = True  # Gmail closed the idle connection
+        mailer.send("noa@example.org", email)
+    first, second = FakeSMTP.instances
+    assert (len(first.sent), len(second.sent)) == (2, 1)
+    assert second.closed  # the session ends with the batch
+    mailer.send("dana@example.org", email)  # outside a session: its own login
+    assert len(FakeSMTP.instances) == 3
+
+
+def test_batch_works_with_any_mailer() -> None:
+    with batch(UnconfiguredMailer()):
+        pass
 
 
 def test_without_gmail_settings_sending_fails() -> None:

@@ -204,6 +204,7 @@ class UsageOut(BaseModel):
     emails_today: int
     emails_limit: int
     last_tick: datetime | None  # every 5 minutes; much older means the scheduler stopped
+    last_ok_tick: datetime | None  # the last tick with every job passing
     notifications_failed: int  # over the last 7 days: no channel took them
     notifications_retrying: int
 
@@ -257,6 +258,7 @@ def usage(_: SystemAdmin, db: DbSession, now: Now) -> UsageOut:
         ),
         emails_limit=EMAILS_PER_DAY_LIMIT,
         last_tick=retention.last_tick(db),
+        last_ok_tick=retention.last_tick(db, retention.HEALTHY_KEY),
         notifications_failed=notifications(
             recent, outcome("state") == "done", failed, sa.not_(sent)
         ),

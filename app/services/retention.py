@@ -57,8 +57,10 @@ from app.timeslots import DEFAULT_TIMEZONE, local_today
 log = logging.getLogger(__name__)
 
 HEARTBEAT_KEY = "tick"  # updated_at: when the last tick ran
+HEALTHY_KEY = "tick_ok"  # updated_at: when the last tick ran with every job passing
 DAILY_KEY = "daily_jobs"  # value: the last local day the daily jobs ran, as an ordinal
 DAILY_AFTER_HOUR = 2  # local time: a quiet hour, after the day's bookings ended
+DAILY_RETRY = timedelta(hours=1)  # after the daily jobs failed
 DEPARTED_DAYS = 30  # design 6.6 item 4
 
 ZONE = ZoneInfo(DEFAULT_TIMEZONE)
@@ -66,23 +68,24 @@ ZONE = ZoneInfo(DEFAULT_TIMEZONE)
 AuthAdmin = Callable[[], GoTrueClient]
 
 
-def heartbeat(db: Session, now: datetime) -> None:
+def heartbeat(db: Session, now: datetime, key: str = HEARTBEAT_KEY) -> None:
     db.execute(
         insert(SystemSetting)
-        .values(key=HEARTBEAT_KEY, value=0, updated_at=now)
+        .values(key=key, value=0, updated_at=now)
         .on_conflict_do_update(index_elements=["key"], set_={"updated_at": now})
     )
     db.commit()
 
 
-def last_tick(db: Session) -> datetime | None:
-    row = db.get(SystemSetting, HEARTBEAT_KEY)
+def last_tick(db: Session, key: str = HEARTBEAT_KEY) -> datetime | None:
+    row = db.get(SystemSetting, key)
     return row.updated_at if row else None
 
 
 def claim_daily(db: Session, now: datetime) -> bool:
     """True once a local day, for the first tick after 02:00. Two ticks at once can't both
-    win: the update runs only while the stored day is older."""
+    win: the update runs only while the stored day is older. After a failed run
+    (``release_daily``), the next try waits an hour."""
     if now.astimezone(ZONE).hour < DAILY_AFTER_HOUR:
         return False
     today = local_today(now, ZONE).toordinal()
@@ -92,12 +95,25 @@ def claim_daily(db: Session, now: datetime) -> bool:
         .on_conflict_do_update(
             index_elements=["key"],
             set_={"value": today, "updated_at": now},
-            where=SystemSetting.value < today,
+            where=sa.and_(
+                SystemSetting.value < today, SystemSetting.updated_at <= now - DAILY_RETRY
+            ),
         )
         .returning(SystemSetting.key)
     ).first()
     db.commit()
     return won is not None
+
+
+def release_daily(db: Session, now: datetime) -> None:
+    """The daily jobs failed: they run again in an hour (CR-6), not tomorrow."""
+    today = local_today(now, ZONE).toordinal()
+    db.execute(
+        sa.update(SystemSetting)
+        .where(SystemSetting.key == DAILY_KEY, SystemSetting.value == today)
+        .values(value=today - 1, updated_at=now)
+    )
+    db.commit()
 
 
 def months_before(moment: datetime, months: int) -> datetime:
@@ -214,4 +230,9 @@ def daily(db: Session, now: datetime, auth_admin: AuthAdmin) -> int:
     of rows and people deleted, or 0 when it isn't time."""
     if not claim_daily(db, now):
         return 0
-    return purge(db, now) + remove_departed(db, now, auth_admin)
+    try:
+        return purge(db, now) + remove_departed(db, now, auth_admin)
+    except Exception:
+        db.rollback()
+        release_daily(db, now)
+        raise

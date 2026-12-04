@@ -25,6 +25,7 @@ from app.strings import (
     CANCEL_REASONS,
     COUNT_WORDS,
     DAY_WORDS,
+    NOTIFICATION_UNREADABLE,
     NOTIFICATIONS,
     ONE_SPOT,
     PROGRESS,
@@ -91,6 +92,7 @@ KINDS: dict[str, Kind] = {
     "tenant_change_cancelled": Kind(url="/search", actions=(("search", "/search"),)),
     "member_left": Kind(url="/", email_fallback="member_left"),
     "building_message": Kind(url="/notifications", email_fallback="building_message"),
+    "tick_failed": Kind(url="/system", urgent=True),
 }
 
 # Content keys that hold a moment, shown as a time ("18:30").
@@ -186,4 +188,13 @@ def render(kind: str, content: dict[str, Any], zone: ZoneInfo, now: datetime) ->
         url=_path(spec.url, values) or "/",
         kind=spec,
         actions=tuple(actions),
+    )
+
+
+def unreadable() -> Message:
+    return Message(
+        title=NOTIFICATION_UNREADABLE["title"],
+        body=NOTIFICATION_UNREADABLE["body"],
+        url="/notifications",
+        kind=Kind(url="/notifications"),
     )
