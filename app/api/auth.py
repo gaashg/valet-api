@@ -36,6 +36,7 @@ from app.auth.gotrue import (
     GoTrueClient,
     get_gotrue,
 )
+from app.config import get_settings
 from app.errors import ApiError, error_responses
 from app.models import Profile
 from app.ratelimit import client_address
@@ -43,6 +44,7 @@ from app.security.runtime import get_email_hasher
 from app.services import attempts
 from app.services.accounts import MAX_EMAIL_LENGTH, alias_of, clean_email, find_profile
 from app.strings import APP_NAME
+from app.timefloor import start_floor
 from app.timeslots import Now
 
 log = logging.getLogger(__name__)
@@ -200,6 +202,7 @@ def _count_email(db: DbSession, request: Request, email: str, now: Now) -> None:
         (attempts.MAIL_ADDRESS, _address(request)),
     ]
     attempts.take(db, hits, now)
+    start_floor(request, get_settings().auth_email_floor_seconds)
 
 
 def _alias_or_none(db: DbSession, email: str) -> str | None:
@@ -309,6 +312,7 @@ def recover(body: EmailIn, request: Request, db: DbSession, gotrue: GoTrue, now:
 @router.post("/login", response_model=SessionOut, responses=error_responses(401, 403, 429, 503))
 def login(body: LoginIn, request: Request, db: DbSession, gotrue: GoTrue, now: Now) -> SessionOut:
     with attempts.counted(db, _login_hits(request, body.email), now, "INVALID_CREDENTIALS"):
+        start_floor(request, get_settings().auth_login_floor_seconds)
         alias = _alias_or_none(db, body.email)
         if alias is None:
             raise ApiError(401, "INVALID_CREDENTIALS")
@@ -350,6 +354,7 @@ def verify(
         session = _verifying(gotrue.verify_link, body.type, body.token_hash)
     else:
         with attempts.counted(db, _login_hits(request, body.email), now, "INVALID_LINK"):
+            start_floor(request, get_settings().auth_login_floor_seconds)
             alias = _alias_or_none(db, body.email)
             if alias is None:
                 raise ApiError(400, "INVALID_LINK")

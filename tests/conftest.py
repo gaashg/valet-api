@@ -28,6 +28,9 @@ _TEST_ENV = {
     "SUPABASE_URL": "https://project.test.invalid",
     "SUPABASE_SECRET_KEY": "sb_secret_test",
     "AUTH_ALIAS_DOMAIN": "users.test.invalid",
+    # No time floor, except in the tests of it (tests/db/test_time_floor.py).
+    "AUTH_EMAIL_FLOOR_SECONDS": "0",
+    "AUTH_LOGIN_FLOOR_SECONDS": "0",
     # Standard Webhooks secret: "v1,whsec_" + base64 of the HMAC key.
     "SEND_EMAIL_HOOK_SECRET": "v1,whsec_" + base64.b64encode(b"hook-secret-for-tests").decode(),
     "GMAIL_ADDRESS": "",

@@ -91,6 +91,12 @@ class Settings(DatabaseSettings):
     # The private Supabase Storage bucket for parking-lot plans. Create it once with
     # `python -m app.cli create-storage-bucket`.
     storage_bucket: str = "parking-maps"
+    # The least time, in seconds, an answer may take (app/timefloor.py), so its speed
+    # doesn't tell whether an account exists. The email routes wait on Supabase, our
+    # email hook (Supabase gives it up to 5 s) and Gmail, so their floor is above 5 s.
+    # Raise a floor when the log shows "time floor passed". 0 is off (tests only).
+    auth_email_floor_seconds: float = Field(default=5.5, ge=0)
+    auth_login_floor_seconds: float = Field(default=1.5, ge=0)
 
     # --- Outgoing email (Gmail SMTP with an app password) ---------------------------
     gmail_address: str | None = None
@@ -123,6 +129,8 @@ class Settings(DatabaseSettings):
                 raise ValueError(f"missing in production: {', '.join(missing).upper()}")
             if not self.app_base_url.startswith("https://"):
                 raise ValueError("APP_BASE_URL must be the web app's https:// address")
+            if not (self.auth_email_floor_seconds and self.auth_login_floor_seconds):
+                raise ValueError("the AUTH_*_FLOOR_SECONDS floors can't be 0 in production")
             from app.auth.webhooks import parse_secret  # it imports this module
 
             if self.send_email_hook_secret:  # never None here: checked just above

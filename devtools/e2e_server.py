@@ -82,6 +82,9 @@ def database() -> Iterator[str]:
 def build_app(database_url: str, web_origin: str):
     os.environ["DATABASE_URL"] = database_url
     os.environ["APP_BASE_URL"] = web_origin
+    # No time floor on login and the email routes: the browser tests would wait seconds.
+    os.environ["AUTH_EMAIL_FLOOR_SECONDS"] = "0"
+    os.environ["AUTH_LOGIN_FLOOR_SECONDS"] = "0"
 
     import sqlalchemy as sa
     from fastapi import APIRouter, HTTPException

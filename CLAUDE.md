@@ -40,6 +40,8 @@ app/
   errors.py        the error model: ApiError(status, code) -> {"code", "message"}
   ratelimit.py     in-memory limits per address: every route, and the public guest routes
   middleware.py    security headers on every response, and the every-route limit
+  timefloor.py     login and the auth email routes answer no sooner than a floor, so
+                   their speed doesn't tell whether an account exists
   api/             routers, one file per area; internal.py is for other services only
                    (the auth email hook, the tick, keepalive, the Telegram webhook)
   auth/            token check (tokens), the permission layer (access), the Supabase

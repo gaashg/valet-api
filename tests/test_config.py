@@ -82,6 +82,8 @@ def _production(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("ENVIRONMENT", "production")
     monkeypatch.setenv("GMAIL_ADDRESS", "sender@example.invalid")
     monkeypatch.setenv("GMAIL_APP_PASSWORD", "app-password")
+    for name in ("AUTH_EMAIL_FLOOR_SECONDS", "AUTH_LOGIN_FLOOR_SECONDS"):
+        monkeypatch.delenv(name)  # the defaults
 
 
 def test_production_settings_load(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -96,6 +98,8 @@ def test_production_settings_load(monkeypatch: pytest.MonkeyPatch) -> None:
         ("APP_BASE_URL", ""),  # the localhost default isn't https
         ("APP_BASE_URL", "http://app.example.invalid"),
         ("SEND_EMAIL_HOOK_SECRET", "v1,whsec_not base64!"),
+        ("AUTH_EMAIL_FLOOR_SECONDS", "0"),  # the floor is off
+        ("AUTH_LOGIN_FLOOR_SECONDS", "0"),
     ],
 )
 def test_production_refuses_bad_values(
