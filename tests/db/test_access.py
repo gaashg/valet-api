@@ -97,6 +97,33 @@ def test_me_without_building(client: TestClient, resident: Profile) -> None:
     assert body["aal"] == "aal1"
 
 
+def test_theme_defaults_to_toy_and_can_change(client: TestClient, resident: Profile) -> None:
+    headers = bearer(resident.user_id)
+    assert client.get("/api/me", headers=headers).json()["theme"] == "toy"
+    response = client.put("/api/me/theme", headers=headers, json={"theme": "ticket"})
+    assert response.status_code == 204
+    assert client.get("/api/me", headers=headers).json()["theme"] == "ticket"
+
+
+def test_theme_rejects_an_unknown_name(client: TestClient, resident: Profile) -> None:
+    headers = bearer(resident.user_id)
+    response = client.put("/api/me/theme", headers=headers, json={"theme": "neon"})
+    assert response.status_code == 422
+    assert client.get("/api/me", headers=headers).json()["theme"] == "toy"
+
+
+def test_theme_needs_a_login(client: TestClient) -> None:
+    assert client.put("/api/me/theme", json={"theme": "ticket"}).status_code == 401
+
+
+def test_an_unknown_stored_theme_reads_as_the_default(
+    client: TestClient, db: Session, resident: Profile
+) -> None:
+    resident.theme = "retired-theme"
+    db.commit()
+    assert client.get("/api/me", headers=bearer(resident.user_id)).json()["theme"] == "toy"
+
+
 def test_me_shows_pending_membership_and_spots(
     client: TestClient, db: Session, building: Building, spots: list[Spot], resident: Profile
 ) -> None:

@@ -10,6 +10,15 @@
 from enum import StrEnum
 
 
+class Theme(StrEnum):
+    """Design themes (design 11.3). The web app offers only those it has built."""
+
+    TOY = "toy"
+    TICKET = "ticket"
+    SEVENTIES = "seventies"
+    METER = "meter"
+
+
 class MemberRole(StrEnum):
     RESIDENT = "resident"
     BUILDING_ADMIN = "building_admin"

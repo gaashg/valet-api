@@ -19,7 +19,7 @@ from app.auth.access import CurrentCaller, DbSession
 from app.auth.gotrue import GoTrueClient, get_gotrue
 from app.errors import error_responses
 from app.models import Building, Role
-from app.models.enums import MemberRole, MemberStatus
+from app.models.enums import MemberRole, MemberStatus, Theme
 from app.services import deletion, notifications
 from app.services.spots import building_spots, spot_numbers, spots_held_by
 from app.timeslots import Now
@@ -44,6 +44,19 @@ class MeOut(BaseModel):
     # "aal2" once the caller passed two-factor login in this session.
     aal: str
     memberships: list[MembershipOut]
+    theme: Theme
+
+
+class ThemeIn(BaseModel):
+    theme: Theme
+
+
+def stored_theme(value: str | None) -> Theme:
+    """The saved theme, or the default for a value this version doesn't know."""
+    try:
+        return Theme(value)
+    except ValueError:
+        return Theme.TOY
 
 
 def membership_out(db: Session, role: Role, building: Building) -> MembershipOut:
@@ -77,7 +90,16 @@ def me(caller: CurrentCaller, db: DbSession) -> MeOut:
         is_system_admin=profile.is_system_admin,
         aal=caller.principal.aal,
         memberships=memberships,
+        theme=stored_theme(profile.theme),
     )
+
+
+@router.put("/me/theme", status_code=204, responses=error_responses(401, 422))
+def set_theme(body: ThemeIn, caller: CurrentCaller, db: DbSession) -> None:
+    """Save my design theme (design 11.3). Allowed in every status. The web app also
+    keeps it in a cookie, so its first page load already has the right theme."""
+    caller.profile.theme = body.theme.value
+    db.commit()
 
 
 @router.delete("/me", status_code=204, responses=error_responses(401, 403, 409, 503))
