@@ -30,12 +30,12 @@ from datetime import datetime
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from app.models import Availability, AvailabilityRule, Booking, Building, GuestPass, Spot
-from app.models.enums import BookingStatus, CancelReason
+from app.models import AvailabilityRule, Booking, Building, GuestPass, Spot
+from app.models.enums import CancelReason
 from app.services import audit, notifications, parking_requests
-from app.services.availability import booked_periods, cancel_booking, cut_window
+from app.services.availability import cancel_booking, future_bookings, withdraw_future
 from app.services.spots import residents_of
-from app.timeslots import Interval, floor_slot, subtract
+from app.timeslots import Interval
 
 
 @dataclass(frozen=True)
@@ -44,24 +44,6 @@ class Departure:
     links: int  # their guest links, stopped
     requests: int  # their open parking requests, closed
     spots: list[str]  # spots left without a resident, released
-
-
-def _future_bookings(
-    db: Session, condition: sa.ColumnElement[bool], now: datetime
-) -> list[Booking]:
-    """Bookings that haven't started. The tick may not have started a due one yet."""
-    return list(
-        db.scalars(
-            sa.select(Booking)
-            .where(
-                condition,
-                Booking.status == BookingStatus.CONFIRMED,
-                sa.func.lower(Booking.period) > now,
-            )
-            .order_by(Booking.id)
-            .with_for_update()
-        )
-    )
 
 
 def _period(booking: Booking) -> dict[str, str]:
@@ -74,7 +56,7 @@ def release_spot(
 ) -> int:
     """The spot has no resident: its future windows and rules go, and so do the future
     bookings on it. Returns how many bookings were cancelled."""
-    cancelled = _future_bookings(db, Booking.spot_id == spot.id, now)
+    cancelled = future_bookings(db, Booking.spot_id == spot.id, now)
     for booking in cancelled:
         cancel_booking(booking, CancelReason.TENANT_CHANGE, now)
         if booking.user_id is not None:
@@ -88,20 +70,7 @@ def release_spot(
             )
     db.flush()
 
-    # Time under a booking that has started stays published, as when a rule is deleted.
-    earliest = floor_slot(now)
-    windows = db.scalars(
-        sa.select(Availability).where(
-            Availability.spot_id == spot.id, sa.func.upper(Availability.period) > earliest
-        )
-    ).all()
-    future = [
-        Interval(max(Interval.of(w.period).start, earliest), Interval.of(w.period).end)
-        for w in windows
-    ]
-    for period in future:
-        for part in subtract([period], booked_periods(db, spot.id, period)):
-            cut_window(db, spot, part)
+    withdraw_future(db, spot, now)
     rules = db.execute(sa.delete(AvailabilityRule).where(AvailabilityRule.spot_id == spot.id))
 
     audit.record(
@@ -127,7 +96,7 @@ def depart(
 ) -> Departure:
     """Everything that follows a resident's leaving. ``held``: the spots they held, already
     unassigned. The caller records the leaving itself in the audit log."""
-    own = _future_bookings(
+    own = future_bookings(
         db, sa.and_(Booking.building_id == building.id, Booking.user_id == user_id), now
     )
     for booking in own:

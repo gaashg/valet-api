@@ -119,6 +119,24 @@ def cancel_booking(booking: Booking, reason: CancelReason, now: datetime) -> Non
     booking.cancel_reason = reason.value
 
 
+def not_started(now: datetime) -> sa.ColumnElement[bool]:
+    """Bookings that can still be cancelled. A booking that has started is left to end:
+    cancelling it answers BOOKING_STARTED. The tick may not have marked a due one yet."""
+    return sa.and_(Booking.status == BookingStatus.CONFIRMED, sa.func.lower(Booking.period) > now)
+
+
+def future_bookings(db: Session, condition: sa.ColumnElement[bool], now: datetime) -> list[Booking]:
+    """The bookings that match and haven't started, locked, in a fixed order."""
+    return list(
+        db.scalars(
+            sa.select(Booking)
+            .where(condition, not_started(now))
+            .order_by(Booking.id)
+            .with_for_update()
+        )
+    )
+
+
 def _cancel_for_owner(
     db: Session,
     spot: Spot,
@@ -200,6 +218,25 @@ def add_window(
         )
     )
     db.flush()
+
+
+def withdraw_future(db: Session, spot: Spot, now: datetime) -> None:
+    """Take every future window off the spot, of every source. Time under an open booking
+    stays published (a booking that has started keeps its time), as when a rule is
+    deleted. The spot row must be locked."""
+    earliest = floor_slot(now)
+    windows = db.scalars(
+        sa.select(Availability).where(
+            Availability.spot_id == spot.id, sa.func.upper(Availability.period) > earliest
+        )
+    ).all()
+    future = [
+        Interval(max(Interval.of(w.period).start, earliest), Interval.of(w.period).end)
+        for w in windows
+    ]
+    for period in future:
+        for part in subtract([period], booked_periods(db, spot.id, period)):
+            cut_window(db, spot, part)
 
 
 def cut_window(

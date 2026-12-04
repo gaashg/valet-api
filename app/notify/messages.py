@@ -90,6 +90,8 @@ KINDS: dict[str, Kind] = {
     "guest_vacated": Kind(url=_GUEST),
     # Tenant change and messages from the building admin (design 7.3, 7.2 item 7, 10.2).
     "tenant_change_cancelled": Kind(url="/search", actions=(("search", "/search"),)),
+    "spot_deactivated": Kind(url="/my-spot"),
+    "spot_reactivated": Kind(url="/my-spot"),
     "member_left": Kind(url="/", email_fallback="member_left"),
     "building_message": Kind(url="/notifications", email_fallback="building_message"),
     "tick_failed": Kind(url="/system", urgent=True),

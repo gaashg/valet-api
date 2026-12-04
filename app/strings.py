@@ -51,6 +51,9 @@ ERRORS: dict[str, str] = {
     "ACCOUNT_NOT_FOUND": "אין חשבון עם המייל הזה. צריך להירשם קודם.",
     "NOT_YOUR_SPOT": "החנייה הזו לא משויכת לחשבון שלך.",
     "SPOT_INACTIVE": "החנייה הזו לא פעילה כרגע.",
+    "SPOT_HAS_BOOKINGS": (
+        "יש על החנייה הזמנות שעוד לא התחילו. כדי להשבית אותה צריך לאשר את הביטול שלהן."
+    ),
     "INVALID_RANGE": "שעת הסיום צריכה להיות אחרי שעת ההתחלה.",
     "IN_THE_PAST": "הזמן שנבחר כבר עבר.",
     "WINDOW_TOO_SHORT": "זמן פנוי צריך להיות באורך 30 דקות לפחות.",
@@ -261,6 +264,18 @@ NOTIFICATIONS: dict[str, dict[str, str]] = {
     "tenant_change_cancelled": {
         "title": "ההזמנה לחנייה {spot} בוטלה בגלל חילופי דיירים",
         "body": "{when}. אפשר לחפש חנייה אחרת.",
+    },
+    # The building admin turned a spot off or on (CR-17).
+    "spot_deactivated": {
+        "title": "הוועד השבית את חנייה {spot}",
+        "body": (
+            "עד שהיא תופעל שוב אי אפשר לפרסם אותה או להזמין אותה."
+            " הזמן הפנוי שפורסם בוטל, וגם הזמנות שעוד לא התחילו."
+        ),
+    },
+    "spot_reactivated": {
+        "title": "חנייה {spot} פעילה שוב",
+        "body": "אפשר לפרסם אותה שוב. זמנים קבועים חוזרים לבד.",
     },
     "member_left": {
         "title": "החשבון בשכנייה של {building} נותק",

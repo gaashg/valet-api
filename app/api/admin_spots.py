@@ -10,6 +10,7 @@
 """Building admin: spots and who is assigned to them (design 7.2, item 2; 9.1)."""
 
 import uuid
+from datetime import datetime
 from typing import Annotated
 
 import sqlalchemy as sa
@@ -21,11 +22,15 @@ from app.auth.access import BuildingAdmin, DbSession
 from app.errors import error_responses
 from app.models import Profile, Role, Spot
 from app.models.enums import MemberStatus
+from app.services import deactivation, notifications
 from app.services import spots as spot_service
 from app.services.members import MAX_SPOTS_PER_REQUEST
 from app.services.spots import ImportProblem, SpotFields, building_spots, residents_of
+from app.timeslots import Now
 
 router = APIRouter(prefix="/admin/spots", tags=["admin"])
+
+SEND_NOW = 20  # notices sent within the request; the tick sends the rest
 
 SpotNumber = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=16)]
 Floor = Annotated[str, StringConstraints(strip_whitespace=True, max_length=16)]
@@ -48,6 +53,8 @@ class AdminSpotOut(BaseModel):
     is_active: bool
     residents: list[SpotResidentOut]
     map_id: uuid.UUID | None  # set when the spot is marked on a floor plan
+    # Bookings on the spot that haven't started: what turning it off would cancel.
+    future_bookings: int
 
 
 def _residents(db: Session, building_id: uuid.UUID, spots: list[Spot]):
@@ -64,7 +71,9 @@ def _residents(db: Session, building_id: uuid.UUID, spots: list[Spot]):
     }
 
 
-def _out(spot: Spot, residents: dict[uuid.UUID, SpotResidentOut]) -> AdminSpotOut:
+def _out(
+    spot: Spot, residents: dict[uuid.UUID, SpotResidentOut], future: dict[uuid.UUID, int]
+) -> AdminSpotOut:
     return AdminSpotOut(
         id=spot.id,
         number=spot.number,
@@ -77,20 +86,23 @@ def _out(spot: Spot, residents: dict[uuid.UUID, SpotResidentOut]) -> AdminSpotOu
             key=lambda r: r.full_name or "",
         ),
         map_id=spot.map_id,
+        future_bookings=future.get(spot.id, 0),
     )
 
 
-def _one(db: Session, building_id: uuid.UUID, spot: Spot) -> AdminSpotOut:
-    return _out(spot, _residents(db, building_id, [spot]))
+def _one(db: Session, building_id: uuid.UUID, spot: Spot, now: datetime) -> AdminSpotOut:
+    future = deactivation.future_booking_counts(db, [spot.id], now)
+    return _out(spot, _residents(db, building_id, [spot]), future)
 
 
 @router.get("", response_model=list[AdminSpotOut], responses=error_responses(401, 403))
-def list_spots(admin: BuildingAdmin, db: DbSession) -> list[AdminSpotOut]:
+def list_spots(admin: BuildingAdmin, db: DbSession, now: Now) -> list[AdminSpotOut]:
     """Every spot in the building, active or not, in natural number order."""
     spots = building_spots(db, admin.building.id)
     spots.sort(key=lambda s: spot_service.natural_key(s.number))
     residents = _residents(db, admin.building.id, spots)
-    return [_out(spot, residents) for spot in spots]
+    future = deactivation.future_booking_counts(db, (spot.id for spot in spots), now)
+    return [_out(spot, residents, future) for spot in spots]
 
 
 class SpotIn(BaseModel):
@@ -106,12 +118,12 @@ class SpotIn(BaseModel):
     response_model=AdminSpotOut,
     responses=error_responses(401, 403, 409, 422),
 )
-def add_spot(body: SpotIn, admin: BuildingAdmin, db: DbSession) -> AdminSpotOut:
+def add_spot(body: SpotIn, admin: BuildingAdmin, db: DbSession, now: Now) -> AdminSpotOut:
     spot = spot_service.add_spot(
         db, admin.building.id, admin.user_id, SpotFields(**body.model_dump())
     )
     db.commit()
-    return _one(db, admin.building.id, spot)
+    return _one(db, admin.building.id, spot, now)
 
 
 class SpotPatch(BaseModel):
@@ -123,6 +135,9 @@ class SpotPatch(BaseModel):
     notes: Notes | None = None
     # An inactive spot can't be published or booked. Its residents stay assigned.
     is_active: bool | None = None
+    # Turning the spot off cancels its bookings that haven't started only with this set;
+    # without it, such bookings answer 409 SPOT_HAS_BOOKINGS. Not a stored field.
+    cancel_bookings: bool = False
 
 
 @router.patch(
@@ -131,13 +146,23 @@ class SpotPatch(BaseModel):
     responses=error_responses(401, 403, 404, 409, 422),
 )
 def edit_spot(
-    spot_id: uuid.UUID, body: SpotPatch, admin: BuildingAdmin, db: DbSession
+    spot_id: uuid.UUID, body: SpotPatch, admin: BuildingAdmin, db: DbSession, now: Now
 ) -> AdminSpotOut:
-    spot = spot_service.edit_spot(
-        db, admin.building.id, admin.user_id, spot_id, SpotFields(**body.model_dump())
+    """Turning a spot off cancels its bookings that haven't started, tells the bookers
+    and the spot's residents, and withdraws its future free time (CR-17)."""
+    spot = deactivation.edit_spot(
+        db,
+        admin.building,
+        admin.user_id,
+        spot_id,
+        SpotFields(**body.model_dump(exclude={"cancel_bookings"})),
+        cancel_bookings=body.cancel_bookings,
+        now=now,
     )
     db.commit()
-    return _one(db, admin.building.id, spot)
+    # A spot with many bookings waits for the first notices only; the tick sends the rest.
+    notifications.send_pending(db, now, limit=SEND_NOW)
+    return _one(db, admin.building.id, spot, now)
 
 
 class ResidentsIn(BaseModel):
@@ -150,12 +175,12 @@ class ResidentsIn(BaseModel):
     responses=error_responses(401, 403, 404, 422),
 )
 def set_residents(
-    spot_id: uuid.UUID, body: ResidentsIn, admin: BuildingAdmin, db: DbSession
+    spot_id: uuid.UUID, body: ResidentsIn, admin: BuildingAdmin, db: DbSession, now: Now
 ) -> AdminSpotOut:
     """Replace the list of residents assigned to the spot."""
     spot = spot_service.set_residents(db, admin.building.id, admin.user_id, spot_id, body.user_ids)
     db.commit()
-    return _one(db, admin.building.id, spot)
+    return _one(db, admin.building.id, spot, now)
 
 
 class ImportIn(BaseModel):

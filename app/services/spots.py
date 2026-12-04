@@ -157,24 +157,6 @@ def add_spot(db: Session, building_id: uuid.UUID, admin_id: uuid.UUID, fields: S
     return spot
 
 
-def edit_spot(
-    db: Session, building_id: uuid.UUID, admin_id: uuid.UUID, spot_id: uuid.UUID, fields: SpotFields
-) -> Spot:
-    spot = get_spot(db, building_id, spot_id, for_update=True)
-    changed = apply_fields(db, spot, fields)
-    if changed:
-        audit.record(
-            db,
-            action="spot.edit",
-            entity="spot",
-            entity_id=spot.id,
-            building_id=building_id,
-            actor_id=admin_id,
-            change={"fields": changed},
-        )
-    return spot
-
-
 def get_spot(
     db: Session, building_id: uuid.UUID, spot_id: uuid.UUID, *, for_update: bool = False
 ) -> Spot:
