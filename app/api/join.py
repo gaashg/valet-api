@@ -9,15 +9,20 @@
 
 """Joining a building: with the building code (pending), or with an invite (active)."""
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import datetime
+
 from fastapi import APIRouter
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
 
 from app.api.me import MembershipOut, membership_out
-from app.auth.access import CurrentCaller, DbSession
+from app.auth.access import Caller, CurrentCaller, DbSession
 from app.errors import ApiError, error_responses
 from app.models import Building
-from app.services import members, notifications
+from app.services import attempts, members, notifications
 from app.services.members import MAX_SPOTS_PER_REQUEST, Contact
 from app.services.spots import building_spots, spot_numbers
 from app.timeslots import Now
@@ -51,10 +56,29 @@ class AcceptInviteIn(Contact):
     token: str = InviteToken
 
 
-@router.post("/join/check", response_model=BuildingPreviewOut, responses=error_responses(400, 401))
-def check_join_code(body: JoinCodeIn, caller: CurrentCaller, db: DbSession) -> BuildingPreviewOut:
+@contextmanager
+def _counting_wrong_codes(db: Session, caller: Caller, now: datetime) -> Iterator[None]:
+    """Refuse once a person has tried too many wrong codes, and count each wrong one."""
+    hits = [(attempts.JOIN_USER, f"user:{caller.user_id}")]
+    attempts.check(db, hits, now)
+    try:
+        yield
+    except ApiError as error:
+        if error.code == "INVALID_JOIN_CODE":
+            db.rollback()
+            attempts.record(db, hits, now)
+        raise
+
+
+@router.post(
+    "/join/check", response_model=BuildingPreviewOut, responses=error_responses(400, 401, 429)
+)
+def check_join_code(
+    body: JoinCodeIn, caller: CurrentCaller, db: DbSession, now: Now
+) -> BuildingPreviewOut:
     """The building's name and spot numbers, for the "choose your spot" list."""
-    building = members.find_building(db, body.join_code)
+    with _counting_wrong_codes(db, caller, now):
+        building = members.find_building(db, body.join_code)
     active = [spot for spot in building_spots(db, building.id) if spot.is_active]
     return BuildingPreviewOut(building_name=building.name, spots=spot_numbers(active))
 
@@ -63,11 +87,12 @@ def check_join_code(body: JoinCodeIn, caller: CurrentCaller, db: DbSession) -> B
     "/join",
     status_code=201,
     response_model=MembershipOut,
-    responses=error_responses(400, 401, 409),
+    responses=error_responses(400, 401, 409, 429),
 )
 def join_building(body: JoinIn, caller: CurrentCaller, db: DbSession, now: Now) -> MembershipOut:
     """Join with the building code. The membership waits for the admin's approval."""
-    role, building = members.join(db, caller.profile, body.join_code, body.spots, body)
+    with _counting_wrong_codes(db, caller, now):
+        role, building = members.join(db, caller.profile, body.join_code, body.spots, body)
     try:
         db.commit()
     except IntegrityError:  # the same user joined twice at once

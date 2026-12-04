@@ -51,6 +51,9 @@ LOGIN_ADDRESS = Limit("login:address", 50, timedelta(minutes=15))
 MFA_USER = Limit("mfa:user", 10, timedelta(minutes=15))
 MAIL_EMAIL = Limit("mail:email", 5, timedelta(hours=1))
 MAIL_ADDRESS = Limit("mail:address", 20, timedelta(hours=1))
+# Wrong building codes per person. A code shows the building's name and spot numbers,
+# and 8 characters can be guessed only with many tries.
+JOIN_USER = Limit("join:user", 10, timedelta(hours=1))
 
 
 def email_key(email: str) -> str:

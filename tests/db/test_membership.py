@@ -26,7 +26,7 @@ from app.models.enums import InviteKind, MemberRole, MemberStatus
 from app.services.members import Contact, accept_invite, hash_token
 from app.services.spots import assign, residents_of
 from tests.auth_helpers import bearer
-from tests.db.conftest import make_member, make_profile
+from tests.db.conftest import Clock, make_member, make_profile
 from tests.fake_mail import FakeMailer
 
 pytestmark = pytest.mark.db
@@ -97,6 +97,38 @@ def test_wrong_code(client: TestClient, resident: Profile, building: Building) -
     assert (response.status_code, code(response)) == (400, "INVALID_JOIN_CODE")
     response = client.post("/api/join", json={"join_code": "NOPE", **CONTACT}, headers=headers)
     assert code(response) == "INVALID_JOIN_CODE"
+
+
+def test_wrong_codes_are_limited_per_person(
+    client: TestClient, db: Session, resident: Profile, building: Building, clock: Clock
+) -> None:
+    """Guessing codes would reveal buildings' names and spot numbers (design 6.2)."""
+    headers = bearer(resident.user_id)
+    for attempt in range(10):
+        route = "/api/join/check" if attempt % 2 else "/api/join"
+        body = {"join_code": f"WRONG{attempt}", **CONTACT}
+        assert code(client.post(route, json=body, headers=headers)) == "INVALID_JOIN_CODE"
+    right = {"join_code": building.join_code}
+    blocked = client.post("/api/join/check", json=right, headers=headers)
+    assert (blocked.status_code, code(blocked)) == (429, "RATE_LIMITED")
+    assert int(blocked.headers["Retry-After"]) > 0
+
+    # Someone else isn't affected, and the person can try again after the hour.
+    other = make_profile(db, "other@example.org")
+    assert (
+        client.post("/api/join/check", json=right, headers=bearer(other.user_id)).status_code == 200
+    )
+    clock.now += timedelta(hours=1)
+    assert client.post("/api/join/check", json=right, headers=headers).status_code == 200
+
+
+def test_right_codes_are_not_counted(
+    client: TestClient, resident: Profile, building: Building
+) -> None:
+    headers = bearer(resident.user_id)
+    for _ in range(12):
+        body = {"join_code": building.join_code}
+        assert client.post("/api/join/check", json=body, headers=headers).status_code == 200
 
 
 def test_join_needs_login(client: TestClient, building: Building) -> None:
