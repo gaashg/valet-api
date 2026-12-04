@@ -23,7 +23,7 @@ from collections.abc import Callable
 from typing import Annotated, Literal
 
 import jwt
-from fastapi import APIRouter, Depends, Response
+from fastapi import APIRouter, Depends, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 
@@ -37,9 +37,12 @@ from app.auth.gotrue import (
 )
 from app.errors import ApiError, error_responses
 from app.models import Profile
+from app.ratelimit import client_address
 from app.security.runtime import get_email_hasher
+from app.services import attempts
 from app.services.accounts import MAX_EMAIL_LENGTH, alias_of, clean_email, find_profile
 from app.strings import APP_NAME
+from app.timeslots import Now
 
 log = logging.getLogger(__name__)
 
@@ -181,14 +184,35 @@ def _quietly(what: str, call: Callable[..., object], *args: object) -> None:
         log.warning("%s: auth service unavailable", what)
 
 
-ACCEPTED = {"status_code": 202, "response_class": Response, "responses": error_responses(422)}
+ACCEPTED = {"status_code": 202, "response_class": Response, "responses": error_responses(422, 429)}
+
+
+def _address(request: Request) -> str:
+    return "address:" + client_address(request)
+
+
+def _count_email(db: DbSession, request: Request, email: str, now: Now) -> None:
+    """Every auth email request counts, whether the account exists or not."""
+    hits = [
+        (attempts.MAIL_EMAIL, attempts.email_key(email)),
+        (attempts.MAIL_ADDRESS, _address(request)),
+    ]
+    attempts.check(db, hits, now)
+    attempts.record(db, hits, now)
+
+
+def _login_hits(request: Request, email: str) -> list[tuple[attempts.Limit, str]]:
+    return [
+        (attempts.LOGIN_EMAIL, attempts.email_key(email)),
+        (attempts.LOGIN_ADDRESS, _address(request)),
+    ]
 
 
 # --- routes ----------------------------------------------------------------------------
 
 
 @router.post("/signup", **ACCEPTED)
-def signup(body: SignupIn, db: DbSession, gotrue: GoTrue) -> Response:
+def signup(body: SignupIn, request: Request, db: DbSession, gotrue: GoTrue, now: Now) -> Response:
     """Create an account and send the confirmation email.
 
     If the email already has an account, the confirmation email is sent again (Supabase
@@ -197,6 +221,7 @@ def signup(body: SignupIn, db: DbSession, gotrue: GoTrue) -> Response:
     email = _email(body.email)
     if body.password is not None:
         _check_new_password(body.password)
+    _count_email(db, request, email, now)
 
     existing = find_profile(db, email)
     if existing is not None:
@@ -238,37 +263,50 @@ def signup(body: SignupIn, db: DbSession, gotrue: GoTrue) -> Response:
 
 
 @router.post("/resend", **ACCEPTED)
-def resend_confirmation(body: EmailIn, db: DbSession, gotrue: GoTrue) -> Response:
+def resend_confirmation(
+    body: EmailIn, request: Request, db: DbSession, gotrue: GoTrue, now: Now
+) -> Response:
     """Send the signup confirmation email again."""
-    profile = find_profile(db, _email(body.email))
+    email = _email(body.email)
+    _count_email(db, request, email, now)
+    profile = find_profile(db, email)
     if profile is not None:
         _quietly("resend", gotrue.send_signup_email, alias_of(profile))
     return Response(status_code=202)
 
 
 @router.post("/magic-link", **ACCEPTED)
-def magic_link(body: EmailIn, db: DbSession, gotrue: GoTrue) -> Response:
+def magic_link(
+    body: EmailIn, request: Request, db: DbSession, gotrue: GoTrue, now: Now
+) -> Response:
     """Email a login link and code. Never creates an account."""
-    profile = find_profile(db, _email(body.email))
+    email = _email(body.email)
+    _count_email(db, request, email, now)
+    profile = find_profile(db, email)
     if profile is not None:
         _quietly("magic link", gotrue.send_magic_link, alias_of(profile))
     return Response(status_code=202)
 
 
 @router.post("/recover", **ACCEPTED)
-def recover(body: EmailIn, db: DbSession, gotrue: GoTrue) -> Response:
+def recover(body: EmailIn, request: Request, db: DbSession, gotrue: GoTrue, now: Now) -> Response:
     """Email a password reset link and code."""
-    profile = find_profile(db, _email(body.email))
+    email = _email(body.email)
+    _count_email(db, request, email, now)
+    profile = find_profile(db, email)
     if profile is not None:
         _quietly("recover", gotrue.send_recovery_email, alias_of(profile))
     return Response(status_code=202)
 
 
 @router.post("/login", response_model=SessionOut, responses=error_responses(401, 403, 429, 503))
-def login(body: LoginIn, db: DbSession, gotrue: GoTrue) -> SessionOut:
+def login(body: LoginIn, request: Request, db: DbSession, gotrue: GoTrue, now: Now) -> SessionOut:
+    hits = _login_hits(request, body.email)
+    attempts.check(db, hits, now)
     email = clean_email(body.email)
     profile = find_profile(db, email) if email else None
     if profile is None:
+        attempts.record(db, hits, now)
         raise ApiError(401, "INVALID_CREDENTIALS")
     try:
         session = gotrue.sign_in_with_password(alias_of(profile), body.password)
@@ -277,9 +315,12 @@ def login(body: LoginIn, db: DbSession, gotrue: GoTrue) -> SessionOut:
             raise ApiError(403, "EMAIL_NOT_CONFIRMED") from None
         if error.status_code == 429:
             raise ApiError(429, "RATE_LIMITED") from None
+        attempts.record(db, hits, now)
         raise ApiError(401, "INVALID_CREDENTIALS") from None
     except AuthServiceUnavailable:
         raise _unavailable() from None
+    attempts.clear(db, *hits[0])
+    db.commit()
     return SessionOut.of(session)
 
 
@@ -293,9 +334,17 @@ def refresh(body: RefreshIn, gotrue: GoTrue) -> SessionOut:
         raise _unavailable() from None
 
 
-@router.post("/verify", response_model=SessionOut, responses=error_responses(400, 503))
-def verify(body: VerifyLinkIn | VerifyCodeIn, db: DbSession, gotrue: GoTrue) -> SessionOut:
-    """Exchange an email link or code for a session (signup, magic link, reset)."""
+@router.post("/verify", response_model=SessionOut, responses=error_responses(400, 429, 503))
+def verify(
+    body: VerifyLinkIn | VerifyCodeIn, request: Request, db: DbSession, gotrue: GoTrue, now: Now
+) -> SessionOut:
+    """Exchange an email link or code for a session (signup, magic link, reset).
+
+    A typed code is short, so wrong codes count with wrong passwords. A link's token is
+    long and random; the per-address limit on every route is enough there.
+    """
+    hits = [] if isinstance(body, VerifyLinkIn) else _login_hits(request, body.email)
+    attempts.check(db, hits, now)
     try:
         if isinstance(body, VerifyLinkIn):
             session = gotrue.verify_link(body.type, body.token_hash)
@@ -303,11 +352,13 @@ def verify(body: VerifyLinkIn | VerifyCodeIn, db: DbSession, gotrue: GoTrue) -> 
             email = clean_email(body.email)
             profile = find_profile(db, email) if email else None
             if profile is None:
+                attempts.record(db, hits, now)
                 raise ApiError(400, "INVALID_LINK")
             session = gotrue.verify_code(body.type, alias_of(profile), body.code)
     except AuthServiceError as error:
         if error.status_code == 429:
             raise ApiError(429, "RATE_LIMITED") from None
+        attempts.record(db, hits, now)
         raise ApiError(400, "INVALID_LINK") from None
     except AuthServiceUnavailable:
         raise _unavailable() from None
@@ -356,15 +407,24 @@ def mfa_enroll(principal: CurrentPrincipal, gotrue: GoTrue) -> MfaEnrollOut:
     )
 
 
-@router.post("/mfa/verify", response_model=SessionOut, responses=error_responses(400, 401, 503))
-def mfa_verify(body: MfaVerifyIn, principal: CurrentPrincipal, gotrue: GoTrue) -> SessionOut:
+@router.post(
+    "/mfa/verify", response_model=SessionOut, responses=error_responses(400, 401, 429, 503)
+)
+def mfa_verify(
+    body: MfaVerifyIn, principal: CurrentPrincipal, db: DbSession, gotrue: GoTrue, now: Now
+) -> SessionOut:
     """Check a code from the authenticator app. Returns a new session at aal2."""
+    hits = [(attempts.MFA_USER, f"user:{principal.user_id}")]
+    attempts.check(db, hits, now)
     try:
         session = gotrue.verify_totp(principal.access_token, body.factor_id, body.code)
     except AuthServiceError as error:
         if error.status_code == 429:
             raise ApiError(429, "RATE_LIMITED") from None
+        attempts.record(db, hits, now)
         raise ApiError(400, "MFA_INVALID_CODE") from None
     except AuthServiceUnavailable:
         raise _unavailable() from None
+    attempts.clear(db, *hits[0])
+    db.commit()
     return SessionOut.of(session)

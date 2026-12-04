@@ -10,7 +10,7 @@
 """All tables. Importing this package registers every model on ``Base.metadata``."""
 
 from app.db.base import Base
-from app.models.activity import AuditLog, Notification
+from app.models.activity import AuditLog, Notification, RateHit
 from app.models.building import (
     NOT_SET,
     RETENTION_KEYS,
@@ -47,6 +47,7 @@ __all__ = [
     "Notification",
     "ParkingMap",
     "Profile",
+    "RateHit",
     "Role",
     "Spot",
     "SystemSetting",

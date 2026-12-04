@@ -25,6 +25,7 @@ import unicodedata
 from collections.abc import Mapping
 
 _DOMAIN_SEPARATOR = b"shcheniya:email:v1|"
+_RATE_SEPARATOR = b"shcheniya:rate:v1|"
 
 
 def normalize_email(email: str) -> str:
@@ -46,6 +47,14 @@ class EmailHasher:
         """Hashes under every configured key, active first. Use for lookups."""
         versions = sorted(self._keys, reverse=True)
         return [self._hash_with(self._keys[v], email) for v in versions]
+
+    def rate_key(self, value: str) -> bytes:
+        """A keyed hash for counting attempts (an email, a user id or an address).
+
+        Its own domain separator, so it never matches a stored email hash.
+        """
+        message = _RATE_SEPARATOR + value.encode("utf-8")
+        return hmac.new(self._keys[self.active_version], message, hashlib.sha256).digest()
 
     @staticmethod
     def _hash_with(key: bytes, email: str) -> bytes:

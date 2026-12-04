@@ -50,6 +50,7 @@ from app.models import (
     SystemSetting,
 )
 from app.models.enums import BookingStatus, MemberStatus, RequestStatus
+from app.services import attempts
 from app.services.settings import effective_settings, global_values
 from app.timeslots import DEFAULT_TIMEZONE, local_today
 
@@ -168,6 +169,8 @@ def purge(db: Session, now: datetime) -> int:
         )
     defaults = BuildingSettings.model_validate(BuildingSettings().model_dump() | global_values(db))
     deleted += _purge(db, None, defaults, now, with_building=False)
+    deleted += attempts.purge(db, now)
+    db.commit()
     return deleted
 
 

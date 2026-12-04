@@ -36,7 +36,8 @@ app/
   strings.py       every Hebrew UI string: errors, emails, notifications, bot replies
   storage.py       Supabase Storage client for floor plans (private bucket, signed links)
   errors.py        the error model: ApiError(status, code) -> {"code", "message"}
-  ratelimit.py     in-memory limits per address for the public guest routes
+  ratelimit.py     in-memory limits per address: every route, and the public guest routes
+  middleware.py    security headers on every response, and the every-route limit
   api/             routers, one file per area; internal.py is for other services only
                    (the auth email hook, the tick, keepalive, the Telegram webhook)
   auth/            token check (tokens), the permission layer (access), the Supabase
@@ -45,14 +46,15 @@ app/
                    settings, availability and search, bookings, notifications, audit;
                    ending: reminders and overstay in the tick; occupied: "my spot is
                    taken" reports; parking_requests: asking the building for spots;
-                   guests: guest links, "חניתי כאן" and "פיניתי" without an account)
+                   guests: guest links, "חניתי כאן" and "פיניתי" without an account;
+                   attempts: login, code and auth-email limits, counted in rate_hits)
   notify/          channel senders: Web Push by hand (RFC 8291/8292), the Telegram
                    bot, get_channels(); messages.py renders a notification's text
   timeslots.py     the clock (get_now, which tests replace), 10-minute slots, interval
                    math and local days
   mail/            email templates and the Gmail SMTP sender
   db/              engine and session, Base and naming convention, encrypted column types
-  models/          the 14 tables, and enums
+  models/          the 15 tables (design 5.1's 14, plus rate_hits), and enums
   security/        field encryption (AES-GCM), keyrings, email hash
 migrations/        Alembic; versions/NNNN_<slug>.py
 ops/               SQL the admin runs once in Supabase (tick-schedule.sql: pg_cron)

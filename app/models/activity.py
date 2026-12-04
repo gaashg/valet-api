@@ -7,7 +7,7 @@
 #
 # Additional terms under Section 7(b): see the NOTICE file.
 
-"""Notifications and the audit log (design 5.1, 10)."""
+"""Notifications, the audit log and rate-limit hits (design 5.1, 6.2, 10)."""
 
 import uuid
 from datetime import datetime
@@ -65,3 +65,19 @@ class AuditLog(Base):
         "change_enc", EncryptedJSON("audit_log.change")
     )
     created_at: Mapped[datetime] = now_column()
+
+
+class RateHit(Base):
+    """One counted attempt: a failed login or code, or an auth email (app/services/attempts.py).
+
+    ``key`` is a keyed hash of the email, the user id or the address, never the value
+    itself. Rows older than a day are purged daily.
+    """
+
+    __tablename__ = "rate_hits"
+    __table_args__ = (sa.Index("ix_rate_hits_bucket_key_at", "bucket", "key", "at"),)
+
+    id: Mapped[int] = mapped_column(sa.BigInteger, sa.Identity(always=True), primary_key=True)
+    bucket: Mapped[str] = mapped_column(sa.String(32))
+    key: Mapped[bytes] = mapped_column(sa.LargeBinary)
+    at: Mapped[datetime]

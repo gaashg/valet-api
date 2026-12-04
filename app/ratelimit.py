@@ -74,7 +74,7 @@ def client_address(request: Request) -> str:
 
 # Every route but the internal ones (app/middleware.py). Generous: neighbours may share an
 # address, and the app checks for news every 30 seconds.
-ALL_REQUESTS = RateLimiter(limit=1200, window_seconds=300)
+ALL_REQUESTS = RateLimiter(limit=3000, window_seconds=300)
 
 # The guest page: any request, and lookups of a link that doesn't work.
 PASS_REQUESTS = RateLimiter(limit=120, window_seconds=600)
