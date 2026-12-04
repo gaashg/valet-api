@@ -41,3 +41,14 @@ _TEST_ENV = {
 }
 # Override anything from the shell, so tests never pick up real secrets.
 os.environ.update(_TEST_ENV)
+
+
+import pytest  # noqa: E402  (after the environment is set)
+
+
+@pytest.fixture(autouse=True)
+def _fresh_rate_limits():
+    """Every test client shares one address; start each test with no hits counted."""
+    from app.ratelimit import ALL_REQUESTS
+
+    ALL_REQUESTS.reset()

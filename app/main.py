@@ -32,6 +32,7 @@ from app.api import (
     system,
 )
 from app.errors import install_error_handlers
+from app.middleware import SecurityMiddleware
 
 API_PREFIX = "/api"
 
@@ -46,6 +47,7 @@ def create_app() -> FastAPI:
         redoc_url=None,
     )
     install_error_handlers(app)
+    app.add_middleware(SecurityMiddleware)
     api = APIRouter(prefix=API_PREFIX)
     api.include_router(health.router)
     api.include_router(about.router)
