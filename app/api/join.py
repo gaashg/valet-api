@@ -83,12 +83,17 @@ def check_invite(body: InviteTokenIn, db: DbSession) -> BuildingPreviewOut:
     response_model=MembershipOut,
     responses=error_responses(400, 401, 403, 409),
 )
-def accept_invite(body: AcceptInviteIn, caller: CurrentCaller, db: DbSession) -> MembershipOut:
-    """Join through an invite: active at once, with the invite's spots."""
-    role, building = members.accept_invite(db, caller.profile, body.token, body)
+def accept_invite(
+    body: AcceptInviteIn, caller: CurrentCaller, db: DbSession, now: Now
+) -> MembershipOut:
+    """Join through an invite: active at once, with the invite's spots. With a "replace"
+    invite, the spots' previous residents leave, and the people affected are told."""
+    role, building = members.accept_invite(db, caller.profile, body.token, body, now)
     try:
         db.commit()
     except IntegrityError:
         db.rollback()
         raise ApiError(409, "ALREADY_MEMBER") from None
-    return membership_out(db, role, building)
+    out = membership_out(db, role, building)
+    notifications.send_pending(db, now)
+    return out

@@ -1,0 +1,51 @@
+[project]
+name = "parking-api"
+version = "0.1.0"
+description = "Server for שכנייה, parking sharing between residents of one building"
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = [
+    "alembic>=1.20.1",
+    "cryptography>=51.0.0",
+    "fastapi>=0.165.0",
+    "httpx>=0.29.0",
+    "psycopg[binary]>=3.3.9",
+    "pydantic-settings>=2.16.3",
+    "pyjwt>=2.15.1",
+    "sqlalchemy>=2.1.9",
+    "uvicorn>=0.55.0",
+]
+
+[tool.uv]
+package = false
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "S", "RUF"]
+ignore = [
+    "RUF001", # Hebrew text in strings is intended
+    "RUF002",
+    "RUF003",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106", "S108", "S603"]
+"devtools/**" = ["S603", "S607"]
+"migrations/**" = ["E501"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+markers = [
+    "db: needs a real PostgreSQL (portable binaries or TEST_DATABASE_URL)",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "ruff>=0.17.6",
+]

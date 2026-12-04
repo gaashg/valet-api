@@ -57,6 +57,9 @@ ERRORS: dict[str, str] = {
     "REPORT_NOT_FOUND": "הדיווח לא נמצא.",
     "REPORT_CLOSED": "הדיווח הזה כבר נסגר.",
     "TOO_MANY_REQUESTS": "אפשר לפתוח עד 5 בקשות בו-זמנית.",
+    "TOO_MANY_MESSAGES": (
+        "אפשר לשלוח עד 3 הודעות לכל הבניין ביממה. הודעה לדייר אחד אפשר לשלוח תמיד."
+    ),
     "REQUEST_NOT_FOUND": "הבקשה לא נמצאה.",
     "PASS_INVALID": "הקישור הזה כבר לא בתוקף. אם צריך, אפשר לבקש קישור חדש ממי ששלח אותו.",
     "PASS_NOT_FOUND": "הקישור לא נמצא.",
@@ -120,6 +123,20 @@ EMAILS: dict[str, dict[str, str]] = {
             "להרשמה, יש ללחוץ על הקישור:\n{link}\n\n"
             "הקישור תקף לשבוע."
         ),
+    },
+    # Tenant change (design 7.3 items 7-8), for someone without push or Telegram.
+    "member_left": {
+        "subject": "החשבון בשכנייה של {building} נותק",
+        "body": (
+            "החשבון שלך בשכנייה של {building} נותק, בעקבות חילופי דיירים או לבקשת הוועד.\n\n"
+            "ההזמנות העתידיות שלך בוטלו, וקישורי האורח שלך כבר לא עובדים. "
+            "לשאלות אפשר לפנות לוועד הבית."
+        ),
+    },
+    # A message from the building admin (design 7.2 item 7). {text} is the admin's text.
+    "building_message": {
+        "subject": "הודעה מהוועד של {building}",
+        "body": "{text}\n\nההודעה נשלחה מהוועד דרך שכנייה:\n{link}",
     },
 }
 
@@ -219,6 +236,19 @@ NOTIFICATIONS: dict[str, dict[str, str]] = {
         "title": "האורח פינה את חנייה {spot}",
         "body": 'האורח סימן "פיניתי" ב-{ended}.',
     },
+    # Tenant change and the building admin (design 7.3, 7.2 item 7, 10.2).
+    "tenant_change_cancelled": {
+        "title": "ההזמנה לחנייה {spot} בוטלה בגלל חילופי דיירים",
+        "body": "{when}. אפשר לחפש חנייה אחרת.",
+    },
+    "member_left": {
+        "title": "החשבון בשכנייה של {building} נותק",
+        "body": "ההזמנות העתידיות שלך בוטלו. לשאלות אפשר לפנות לוועד הבית.",
+    },
+    "building_message": {
+        "title": "הודעה מהוועד",
+        "body": "{text}",
+    },
 }
 
 # Counts in words, for "אחת מתוך שתיים". Larger counts are written as digits.
@@ -236,6 +266,7 @@ ACTIONS: dict[str, str] = {
     "not_me": "זה לא אני",
     "offer": "החנייה שלי פנויה",
     "remind_guest": "לשלוח תזכורת לאורח",
+    "search": "לחפש חלופה",
 }
 
 # A person whose first name is unknown, as the reporter of an occupied spot reads it.

@@ -1,0 +1,367 @@
+"""Signup and login through the server (design 6.4, 7.4, 14.2).
+
+Supabase Auth is the in-memory fake from tests/fake_gotrue.py.
+"""
+
+import json
+
+import pytest
+import sqlalchemy as sa
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
+
+from app.auth.gotrue import get_gotrue
+from app.models import Profile
+from app.services.accounts import alias_of
+from tests.db.conftest import make_profile
+from tests.fake_gotrue import SECRET_KEY, TOTP_CODE, FakeGoTrue, FakeUser
+
+pytestmark = pytest.mark.db
+
+EMAIL = "Dana.Cohen@Example.org"
+PASSWORD = "correct horse battery"
+
+
+@pytest.fixture
+def gotrue(app: FastAPI) -> FakeGoTrue:
+    fake = FakeGoTrue()
+    app.dependency_overrides[get_gotrue] = lambda: fake.client
+    return fake
+
+
+def profiles(db: Session) -> list[Profile]:
+    db.expire_all()
+    return list(db.scalars(sa.select(Profile)))
+
+
+def signed_up(db: Session, gotrue: FakeGoTrue, email: str, *, confirmed: bool) -> Profile:
+    """An account that exists both here and in the fake Supabase."""
+    profile = make_profile(db, email.lower())
+    alias = alias_of(profile)
+    gotrue.users[str(profile.user_id)] = FakeUser(
+        str(profile.user_id), alias, PASSWORD, confirmed=confirmed
+    )
+    return profile
+
+
+def code(response: object) -> str:
+    return response.json()["code"]  # type: ignore[attr-defined]
+
+
+# --- signup -------------------------------------------------------------------------
+
+
+def test_signup_creates_profile_and_pseudonymous_auth_user(
+    client: TestClient, db: Session, gotrue: FakeGoTrue
+) -> None:
+    response = client.post("/api/auth/signup", json={"email": EMAIL, "password": PASSWORD})
+    assert response.status_code == 202
+
+    [profile] = profiles(db)
+    assert profile.email == "dana.cohen@example.org"
+    assert profile.full_name is None
+    user = gotrue.users[str(profile.user_id)]  # Supabase got our id
+    assert user.email == alias_of(profile)
+    assert user.email.endswith("@users.test.invalid")
+    assert user.password == PASSWORD
+    assert not user.confirmed
+    assert gotrue.last_email().type == "signup"
+
+
+def test_supabase_never_sees_the_real_email(
+    client: TestClient, db: Session, gotrue: FakeGoTrue
+) -> None:
+    client.post("/api/auth/signup", json={"email": EMAIL, "password": PASSWORD})
+    client.post("/api/auth/login", json={"email": EMAIL, "password": PASSWORD})
+    client.post("/api/auth/magic-link", json={"email": EMAIL})
+    client.post("/api/auth/recover", json={"email": EMAIL})
+    assert len(gotrue.calls) >= 4
+    for call in gotrue.calls:
+        sent = json.dumps(call.body).lower() + str(call.params).lower()
+        assert "example.org" not in sent
+        assert "dana" not in sent
+
+
+def test_secret_key_goes_only_in_apikey(client: TestClient, gotrue: FakeGoTrue) -> None:
+    client.post("/api/auth/signup", json={"email": EMAIL, "password": PASSWORD})
+    for call in gotrue.calls:
+        assert call.headers["apikey"] == SECRET_KEY
+        assert SECRET_KEY not in call.headers.get("authorization", "")
+
+
+def test_signup_without_password(client: TestClient, db: Session, gotrue: FakeGoTrue) -> None:
+    assert client.post("/api/auth/signup", json={"email": EMAIL}).status_code == 202
+    [profile] = profiles(db)
+    assert gotrue.users[str(profile.user_id)].password is None
+
+
+def test_signup_again_answers_the_same_and_resends(
+    client: TestClient, db: Session, gotrue: FakeGoTrue
+) -> None:
+    first = client.post("/api/auth/signup", json={"email": EMAIL, "password": PASSWORD})
+    again = client.post("/api/auth/signup", json={"email": " dana.cohen@EXAMPLE.org"})
+    assert first.status_code == again.status_code == 202
+    assert first.content == again.content
+    assert len(profiles(db)) == 1
+    assert [e.type for e in gotrue.emails] == ["signup", "signup"]
+
+
+def test_signup_of_a_confirmed_account_sends_nothing(
+    client: TestClient, db: Session, gotrue: FakeGoTrue
+) -> None:
+    signed_up(db, gotrue, EMAIL, confirmed=True)
+    response = client.post("/api/auth/signup", json={"email": EMAIL, "password": "x" * 12})
+    assert response.status_code == 202
+    assert gotrue.emails == []
+
+
+@pytest.mark.parametrize("password", ["short", "123456789", "א" * 37])
+def test_signup_rejects_weak_or_too_long_password(
+    client: TestClient, db: Session, gotrue: FakeGoTrue, password: str
+) -> None:
+    response = client.post("/api/auth/signup", json={"email": EMAIL, "password": password})
+    assert response.status_code == 422
+    assert code(response) in {"WEAK_PASSWORD", "VALIDATION_ERROR"}
+    assert profiles(db) == []
+    assert gotrue.calls == []
+
+
+def test_ten_characters_are_enough(client: TestClient, gotrue: FakeGoTrue) -> None:
+    response = client.post("/api/auth/signup", json={"email": EMAIL, "password": "abcdefghij"})
+    assert response.status_code == 202
+
+
+@pytest.mark.parametrize("email", ["no-at-sign", "a@b", "@example.org", "a b@example.org"])
+def test_signup_rejects_bad_email(client: TestClient, gotrue: FakeGoTrue, email: str) -> None:
+    response = client.post("/api/auth/signup", json={"email": email, "password": PASSWORD})
+    assert response.status_code == 422
+    assert code(response) == "INVALID_EMAIL"
+
+
+def test_signup_leaves_nothing_when_supabase_is_down(
+    client: TestClient, db: Session, gotrue: FakeGoTrue
+) -> None:
+    gotrue.down = True
+    response = client.post("/api/auth/signup", json={"email": EMAIL, "password": PASSWORD})
+    assert response.status_code == 503
+    assert profiles(db) == []
+
+
+def test_signup_when_the_email_fails_still_creates_the_account(
+    client: TestClient, db: Session, gotrue: FakeGoTrue
+) -> None:
+    gotrue.fail["/resend"] = (500, {"error_code": "hook_timeout"})
+    response = client.post("/api/auth/signup", json={"email": EMAIL, "password": PASSWORD})
+    assert response.status_code == 202  # the app offers "send again"
+    assert len(profiles(db)) == 1
+
+
+def test_signup_removes_the_auth_user_if_saving_the_profile_fails(
+    client: TestClient, db: Session, gotrue: FakeGoTrue, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken_commit(self: Session) -> None:
+        raise RuntimeError("database went away")
+
+    monkeypatch.setattr(Session, "commit", broken_commit)
+    with pytest.raises(RuntimeError):
+        client.post("/api/auth/signup", json={"email": EMAIL, "password": PASSWORD})
+    monkeypatch.undo()
+    assert gotrue.users == {}
+    assert profiles(db) == []
+
+
+# --- confirming and logging in --------------------------------------------------------
+
+
+def test_signup_link_logs_in_and_me_works(
+    client: TestClient, db: Session, gotrue: FakeGoTrue
+) -> None:
+    client.post("/api/auth/signup", json={"email": EMAIL, "password": PASSWORD})
+    email = gotrue.last_email()
+    response = client.post(
+        "/api/auth/verify", json={"type": "signup", "token_hash": email.token_hash}
+    )
+    assert response.status_code == 200
+    session = response.json()
+    assert session["aal"] == "aal1"
+    assert session["mfa_factor_id"] is None
+
+    me = client.get("/api/me", headers={"Authorization": f"Bearer {session['access_token']}"})
+    assert me.status_code == 200
+    assert me.json()["email"] == "dana.cohen@example.org"
+    assert me.json()["memberships"] == []
+
+
+def test_signup_code_typed_in_the_app(client: TestClient, gotrue: FakeGoTrue) -> None:
+    client.post("/api/auth/signup", json={"email": EMAIL, "password": PASSWORD})
+    sent = gotrue.last_email()
+    response = client.post(
+        "/api/auth/verify", json={"type": "signup", "email": EMAIL, "code": sent.code}
+    )
+    assert response.status_code == 200
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"type": "signup", "token_hash": "0" * 56},
+        {"type": "signup", "email": EMAIL, "code": "000000"},
+        {"type": "signup", "email": "nobody@example.org", "code": "000000"},
+    ],
+)
+def test_verify_rejects_a_wrong_link_or_code(
+    client: TestClient, gotrue: FakeGoTrue, body: dict[str, str]
+) -> None:
+    client.post("/api/auth/signup", json={"email": EMAIL, "password": PASSWORD})
+    response = client.post("/api/auth/verify", json=body)
+    assert response.status_code == 400
+    assert code(response) == "INVALID_LINK"
+
+
+def test_login(client: TestClient, db: Session, gotrue: FakeGoTrue) -> None:
+    signed_up(db, gotrue, EMAIL, confirmed=True)
+    response = client.post("/api/auth/login", json={"email": EMAIL.upper(), "password": PASSWORD})
+    assert response.status_code == 200
+    assert response.json()["aal"] == "aal1"
+
+
+def test_login_failures_look_the_same(client: TestClient, db: Session, gotrue: FakeGoTrue) -> None:
+    signed_up(db, gotrue, EMAIL, confirmed=True)
+    wrong = client.post("/api/auth/login", json={"email": EMAIL, "password": "wrong password"})
+    unknown = client.post("/api/auth/login", json={"email": "x@example.org", "password": PASSWORD})
+    assert wrong.status_code == unknown.status_code == 401
+    assert wrong.json() == unknown.json()
+    assert code(wrong) == "INVALID_CREDENTIALS"
+
+
+def test_login_before_confirming(client: TestClient, db: Session, gotrue: FakeGoTrue) -> None:
+    signed_up(db, gotrue, EMAIL, confirmed=False)
+    response = client.post("/api/auth/login", json={"email": EMAIL, "password": PASSWORD})
+    assert response.status_code == 403
+    assert code(response) == "EMAIL_NOT_CONFIRMED"
+
+
+def test_login_rate_limited_by_supabase(
+    client: TestClient, db: Session, gotrue: FakeGoTrue
+) -> None:
+    signed_up(db, gotrue, EMAIL, confirmed=True)
+    gotrue.fail["/token"] = (429, {"error_code": "over_request_rate_limit"})
+    response = client.post("/api/auth/login", json={"email": EMAIL, "password": PASSWORD})
+    assert code(response) == "RATE_LIMITED"
+
+
+def test_login_when_supabase_is_down(client: TestClient, db: Session, gotrue: FakeGoTrue) -> None:
+    signed_up(db, gotrue, EMAIL, confirmed=True)
+    gotrue.down = True
+    response = client.post("/api/auth/login", json={"email": EMAIL, "password": PASSWORD})
+    assert response.status_code == 503
+
+
+def test_refresh(client: TestClient, db: Session, gotrue: FakeGoTrue) -> None:
+    signed_up(db, gotrue, EMAIL, confirmed=True)
+    login = client.post("/api/auth/login", json={"email": EMAIL, "password": PASSWORD}).json()
+    response = client.post("/api/auth/refresh", json={"refresh_token": login["refresh_token"]})
+    assert response.status_code == 200
+    again = client.post("/api/auth/refresh", json={"refresh_token": login["refresh_token"]})
+    assert code(again) == "UNAUTHENTICATED"
+
+
+# --- emails that must not reveal who has an account ---------------------------------
+
+
+@pytest.mark.parametrize("route", ["/api/auth/magic-link", "/api/auth/recover", "/api/auth/resend"])
+def test_email_routes_answer_the_same_for_unknown_emails(
+    client: TestClient, db: Session, gotrue: FakeGoTrue, route: str
+) -> None:
+    signed_up(db, gotrue, EMAIL, confirmed=True)
+    known = client.post(route, json={"email": EMAIL})
+    unknown = client.post(route, json={"email": "nobody@example.org"})
+    assert known.status_code == unknown.status_code == 202
+    assert known.content == unknown.content
+
+
+def test_magic_link_logs_in(client: TestClient, db: Session, gotrue: FakeGoTrue) -> None:
+    signed_up(db, gotrue, EMAIL, confirmed=True)
+    client.post("/api/auth/magic-link", json={"email": EMAIL})
+    sent = gotrue.last_email()
+    assert sent.type == "magiclink"
+    response = client.post(
+        "/api/auth/verify", json={"type": "magiclink", "token_hash": sent.token_hash}
+    )
+    assert response.status_code == 200
+
+
+def test_magic_link_for_unknown_email_never_reaches_supabase(
+    client: TestClient, gotrue: FakeGoTrue
+) -> None:
+    client.post("/api/auth/magic-link", json={"email": "nobody@example.org"})
+    assert gotrue.calls == []
+
+
+def test_password_reset(client: TestClient, db: Session, gotrue: FakeGoTrue) -> None:
+    profile = signed_up(db, gotrue, EMAIL, confirmed=True)
+    client.post("/api/auth/recover", json={"email": EMAIL})
+    sent = gotrue.last_email()
+    session = client.post(
+        "/api/auth/verify", json={"type": "recovery", "token_hash": sent.token_hash}
+    ).json()
+    headers = {"Authorization": f"Bearer {session['access_token']}"}
+
+    short = client.post("/api/auth/password", json={"password": "short"}, headers=headers)
+    assert code(short) == "WEAK_PASSWORD"
+    same = client.post("/api/auth/password", json={"password": PASSWORD}, headers=headers)
+    assert code(same) == "SAME_PASSWORD"
+    done = client.post(
+        "/api/auth/password", json={"password": "a new long password"}, headers=headers
+    )
+    assert done.status_code == 204
+    assert gotrue.users[str(profile.user_id)].password == "a new long password"
+
+
+def test_password_change_needs_a_session(client: TestClient, gotrue: FakeGoTrue) -> None:
+    response = client.post("/api/auth/password", json={"password": "a new long password"})
+    assert response.status_code == 401
+    assert gotrue.calls == []
+
+
+def test_logout_succeeds_even_if_the_session_is_gone(
+    client: TestClient, db: Session, gotrue: FakeGoTrue
+) -> None:
+    signed_up(db, gotrue, EMAIL, confirmed=True)
+    login = client.post("/api/auth/login", json={"email": EMAIL, "password": PASSWORD}).json()
+    headers = {"Authorization": f"Bearer {login['access_token']}"}
+    gotrue.fail["/logout"] = (404, {"error_code": "session_not_found"})
+    response = client.post("/api/auth/logout", json={"scope": "global"}, headers=headers)
+    assert response.status_code == 204
+    assert gotrue.calls[-1].params == {"scope": "global"}
+
+
+# --- two-factor login ---------------------------------------------------------------
+
+
+def test_two_factor_enroll_verify_and_next_login(
+    client: TestClient, db: Session, gotrue: FakeGoTrue
+) -> None:
+    signed_up(db, gotrue, EMAIL, confirmed=True)
+    login = client.post("/api/auth/login", json={"email": EMAIL, "password": PASSWORD}).json()
+    headers = {"Authorization": f"Bearer {login['access_token']}"}
+
+    enrolled = client.post("/api/auth/mfa/enroll", headers=headers)
+    assert enrolled.status_code == 200
+    factor_id = enrolled.json()["factor_id"]
+
+    wrong = client.post(
+        "/api/auth/mfa/verify", json={"factor_id": factor_id, "code": "000000"}, headers=headers
+    )
+    assert code(wrong) == "MFA_INVALID_CODE"
+    right = client.post(
+        "/api/auth/mfa/verify", json={"factor_id": factor_id, "code": TOTP_CODE}, headers=headers
+    )
+    assert right.status_code == 200
+    assert right.json()["aal"] == "aal2"
+
+    # From now on, password login stops at aal1 and names the factor to ask a code for.
+    next_login = client.post("/api/auth/login", json={"email": EMAIL, "password": PASSWORD})
+    assert next_login.json()["aal"] == "aal1"
+    assert next_login.json()["mfa_factor_id"] == factor_id

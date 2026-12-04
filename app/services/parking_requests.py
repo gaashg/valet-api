@@ -560,6 +560,27 @@ def cancel(
     return _view(db, request, RequestRole.REQUESTER, user_id, now)
 
 
+def close_for_departure(
+    db: Session, building_id: uuid.UUID, user_id: uuid.UUID, now: datetime
+) -> int:
+    """A resident left the building (tenant change): their open requests close. Spots
+    found so far were booked in their name, so ``departure`` cancels them with the rest
+    of their future bookings."""
+    rows = db.scalars(
+        sa.select(BuildingRequest)
+        .where(
+            BuildingRequest.building_id == building_id,
+            BuildingRequest.requester_id == user_id,
+            BuildingRequest.kind == RequestKind.PARKING,
+            BuildingRequest.status == RequestStatus.OPEN,
+        )
+        .with_for_update()
+    ).all()
+    for request in rows:
+        _close(db, request, RequestStatus.CANCELLED, now)
+    return len(rows)
+
+
 def expire_requests(db: Session, now: datetime) -> int:
     """In the tick: an open request closes at its start, as partial or expired (7.9 item 9)."""
     rows = db.scalars(

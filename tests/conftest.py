@@ -1,0 +1,34 @@
+"""Shared test setup.
+
+Test settings come from fixed, throwaway keys set here, never from a developer's .env.
+"""
+
+import base64
+import os
+
+TEST_KEY_1 = base64.b64encode(bytes(range(32))).decode()
+TEST_KEY_2 = base64.b64encode(bytes(range(32, 64))).decode()
+
+_TEST_ENV = {
+    "ENVIRONMENT": "test",
+    "DATABASE_URL": "postgresql://unused@localhost:1/unused",
+    "FIELD_ENCRYPTION_KEYS": f"1:{TEST_KEY_1}",
+    "EMAIL_HASH_KEYS": f"1:{TEST_KEY_2}",
+    "INTERNAL_ROUTE_SECRET": "test-internal-route-secret-0123456789abcdef",
+    "APP_BASE_URL": "https://app.test.invalid",
+    "SUPABASE_URL": "https://project.test.invalid",
+    "SUPABASE_SECRET_KEY": "sb_secret_test",
+    "AUTH_ALIAS_DOMAIN": "users.test.invalid",
+    # Standard Webhooks secret: "v1,whsec_" + base64 of the HMAC key.
+    "SEND_EMAIL_HOOK_SECRET": "v1,whsec_" + base64.b64encode(b"hook-secret-for-tests").decode(),
+    "GMAIL_ADDRESS": "",
+    "GMAIL_APP_PASSWORD": "",
+    # Channels are off here; tests/fake_channels.py brings fakes.
+    "VAPID_PRIVATE_KEY": "",
+    "VAPID_SUBJECT": "",
+    "TELEGRAM_BOT_TOKEN": "",
+    "TELEGRAM_BOT_USERNAME": "",
+    "TELEGRAM_WEBHOOK_SECRET": "test-telegram-webhook-secret-0123456789",
+}
+# Override anything from the shell, so tests never pick up real secrets.
+os.environ.update(_TEST_ENV)

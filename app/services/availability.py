@@ -99,7 +99,7 @@ def _bookings_in(db: Session, spot_id: uuid.UUID, period: Interval) -> list[Book
     )
 
 
-def _booked_periods(db: Session, spot_id: uuid.UUID, period: Interval) -> list[Interval]:
+def booked_periods(db: Session, spot_id: uuid.UUID, period: Interval) -> list[Interval]:
     return [Interval.of(b.period) for b in _bookings_in(db, spot_id, period)]
 
 
@@ -398,7 +398,7 @@ def delete_rule(
     ]
     kept = 0
     for period in future:
-        booked = _booked_periods(db, spot.id, period)
+        booked = booked_periods(db, spot.id, period)
         kept += len(booked)
         for part in subtract([period], booked):
             cut_window(db, spot, part)

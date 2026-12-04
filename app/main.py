@@ -2,6 +2,7 @@ from fastapi import APIRouter, FastAPI
 
 from app.api import (
     admin,
+    admin_activity,
     admin_building,
     admin_maps,
     admin_spots,
@@ -39,6 +40,7 @@ def create_app() -> FastAPI:
     api.include_router(me.router)
     api.include_router(join.router)
     api.include_router(admin.router)
+    api.include_router(admin_activity.router)
     api.include_router(admin_building.router)
     api.include_router(admin_spots.router)
     api.include_router(admin_maps.router)

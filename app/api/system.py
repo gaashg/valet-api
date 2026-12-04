@@ -3,19 +3,31 @@ item 8). The system admin sees no bookings and no residents' details, only the n
 building admins, whom they appoint."""
 
 import uuid
+from datetime import datetime, timedelta
 from typing import Annotated, Literal
 
 import sqlalchemy as sa
 from fastapi import APIRouter, Response
 from pydantic import BaseModel, Field, create_model
 
+from app import config
 from app.auth.access import DbSession, SystemAdmin
 from app.errors import ApiError, error_responses
-from app.models import RETENTION_KEYS, Building, BuildingSettings, Profile, Role, Spot
+from app.models import (
+    RETENTION_KEYS,
+    Building,
+    BuildingSettings,
+    Notification,
+    Profile,
+    Role,
+    Spot,
+)
 from app.models.enums import MemberRole, MemberStatus
-from app.services import members
+from app.services import members, retention
 from app.services.accounts import MAX_EMAIL_LENGTH, clean_email, find_profile
+from app.services.notifications import DEVICE_CHANNELS
 from app.services.settings import set_system_values, system_values
+from app.timeslots import Now
 
 router = APIRouter(prefix="/system", tags=["system"])
 
@@ -158,3 +170,86 @@ def remove_admin(
     building = _building(db, building_id)
     members.remove_admin(db, building.id, user_id, actor_id=admin.profile.user_id)
     db.commit()
+
+
+# --- usage against the free tiers, and faults (design 7.2 item 8, 13, screen 22) ---------
+
+MB = 1024 * 1024
+DATABASE_LIMIT = 500 * MB  # Supabase free: 500 MB per project
+STORAGE_LIMIT = 1024 * MB  # Supabase free: 1 GB of file storage
+ACTIVE_USERS_LIMIT = 50_000  # Supabase free: monthly active users
+EMAILS_PER_DAY_LIMIT = 500  # Gmail: recipients a day
+FAULT_DAYS = 7
+
+
+class UsageOut(BaseModel):
+    database_bytes: int
+    database_limit_bytes: int
+    # None where the database has no Supabase schemas (local development).
+    storage_bytes: int | None
+    storage_limit_bytes: int
+    active_users: int  # signed in over the last 30 days; all accounts without Supabase
+    active_users_limit: int
+    # Notification emails sent in the last 24 hours. Supabase's sign-in emails go through
+    # the same Gmail account and are not counted here.
+    emails_today: int
+    emails_limit: int
+    last_tick: datetime | None  # every 5 minutes; much older means the scheduler stopped
+    notifications_failed: int  # over the last 7 days: no channel took them
+    notifications_retrying: int
+
+
+def _optional_count(db: DbSession, sql: str, **params: object) -> int | None:
+    """A query on a Supabase schema, which a plain PostgreSQL doesn't have."""
+    try:
+        with db.begin_nested():
+            return int(db.scalar(sa.text(sql), params) or 0)
+    except sa.exc.DBAPIError:
+        return None
+
+
+@router.get("/usage", response_model=UsageOut, responses=SYSTEM_ERRORS)
+def usage(_: SystemAdmin, db: DbSession, now: Now) -> UsageOut:
+    """Usage against the free tiers. Vercel's is in its own dashboard (design 13)."""
+    database = int(db.scalar(sa.text("SELECT pg_database_size(current_database())")) or 0)
+    storage = _optional_count(
+        db,
+        "SELECT sum((metadata->>'size')::bigint) FROM storage.objects WHERE bucket_id = :bucket",
+        bucket=config.get_settings().storage_bucket,
+    )
+    active = _optional_count(
+        db,
+        "SELECT count(*) FROM auth.users WHERE last_sign_in_at > :since",
+        since=now - timedelta(days=30),
+    )
+    if active is None:
+        active = int(db.scalar(sa.select(sa.func.count()).select_from(Profile)) or 0)
+
+    def notifications(*conditions: sa.ColumnElement[bool]) -> int:
+        query = sa.select(sa.func.count()).select_from(Notification).where(*conditions)
+        return int(db.scalar(query) or 0)
+
+    def outcome(key: str) -> sa.ColumnElement[str]:
+        return sa.func.coalesce(Notification.delivery[key].astext, "")
+
+    keys = [channel.value for channel in DEVICE_CHANNELS] + ["email"]
+    sent = sa.or_(*(outcome(key) == "sent" for key in keys))
+    failed = sa.or_(*(outcome(key) == "failed" for key in keys))
+    recent = Notification.created_at > now - timedelta(days=FAULT_DAYS)
+    return UsageOut(
+        database_bytes=database,
+        database_limit_bytes=DATABASE_LIMIT,
+        storage_bytes=storage,
+        storage_limit_bytes=STORAGE_LIMIT,
+        active_users=active,
+        active_users_limit=ACTIVE_USERS_LIMIT,
+        emails_today=notifications(
+            outcome("email") == "sent", Notification.created_at > now - timedelta(days=1)
+        ),
+        emails_limit=EMAILS_PER_DAY_LIMIT,
+        last_tick=retention.last_tick(db),
+        notifications_failed=notifications(
+            recent, outcome("state") == "done", failed, sa.not_(sent)
+        ),
+        notifications_retrying=notifications(recent, outcome("state") == "retry"),
+    )

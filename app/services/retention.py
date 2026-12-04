@@ -1,0 +1,206 @@
+"""Retention: what is deleted, and when (design 6.6 items 2 and 4, 7.1).
+
+Once a day, in the first tick after 02:00 in Israel:
+
+- Each building's old rows go, by its effective retention values (the system admin's
+  global value, then the building's, then the default): bookings that ended or were
+  cancelled, closed building requests, notifications, guest links after they expire or
+  are revoked, and the audit log.
+- A resident who left more than 30 days ago is removed from the building. Someone left
+  with no building at all is deleted: their Supabase Auth user, then their profile. The
+  database removes their notifications with it and unlinks their old bookings.
+
+Every tick also records that it ran, for the system admin's screen.
+
+Rows that belong to no building (notifications about the account, entries of the setup
+commands) use the global value, or the default.
+"""
+
+import calendar
+import logging
+import uuid
+from collections.abc import Callable
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
+import sqlalchemy as sa
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.orm import Session
+
+from app.auth.gotrue import AuthServiceError, AuthServiceUnavailable, GoTrueClient
+from app.models import (
+    AuditLog,
+    Booking,
+    Building,
+    BuildingRequest,
+    BuildingSettings,
+    GuestPass,
+    Notification,
+    Profile,
+    Role,
+    SystemSetting,
+)
+from app.models.enums import BookingStatus, MemberStatus, RequestStatus
+from app.services.settings import effective_settings, global_values
+from app.timeslots import DEFAULT_TIMEZONE, local_today
+
+log = logging.getLogger(__name__)
+
+HEARTBEAT_KEY = "tick"  # updated_at: when the last tick ran
+DAILY_KEY = "daily_jobs"  # value: the last local day the daily jobs ran, as an ordinal
+DAILY_AFTER_HOUR = 2  # local time: a quiet hour, after the day's bookings ended
+DEPARTED_DAYS = 30  # design 6.6 item 4
+
+ZONE = ZoneInfo(DEFAULT_TIMEZONE)
+
+AuthAdmin = Callable[[], GoTrueClient]
+
+
+def heartbeat(db: Session, now: datetime) -> None:
+    db.execute(
+        insert(SystemSetting)
+        .values(key=HEARTBEAT_KEY, value=0, updated_at=now)
+        .on_conflict_do_update(index_elements=["key"], set_={"updated_at": now})
+    )
+    db.commit()
+
+
+def last_tick(db: Session) -> datetime | None:
+    row = db.get(SystemSetting, HEARTBEAT_KEY)
+    return row.updated_at if row else None
+
+
+def claim_daily(db: Session, now: datetime) -> bool:
+    """True once a local day, for the first tick after 02:00. Two ticks at once can't both
+    win: the update runs only while the stored day is older."""
+    if now.astimezone(ZONE).hour < DAILY_AFTER_HOUR:
+        return False
+    today = local_today(now, ZONE).toordinal()
+    won = db.execute(
+        insert(SystemSetting)
+        .values(key=DAILY_KEY, value=today, updated_at=now)
+        .on_conflict_do_update(
+            index_elements=["key"],
+            set_={"value": today, "updated_at": now},
+            where=SystemSetting.value < today,
+        )
+        .returning(SystemSetting.key)
+    ).first()
+    db.commit()
+    return won is not None
+
+
+def months_before(moment: datetime, months: int) -> datetime:
+    index = moment.year * 12 + moment.month - 1 - months
+    year, month = divmod(index, 12)
+    day = min(moment.day, calendar.monthrange(year, month + 1)[1])
+    return moment.replace(year=year, month=month + 1, day=day)
+
+
+def _purge(
+    db: Session,
+    building_id: uuid.UUID | None,
+    settings: BuildingSettings,
+    now: datetime,
+    *,
+    with_building: bool,
+) -> int:
+    def days(count: int) -> datetime:
+        return now - timedelta(days=count)
+
+    def mine(column: sa.ColumnElement) -> sa.ColumnElement[bool]:
+        return column == building_id if building_id else column.is_(None)
+
+    deleted = 0
+    if with_building:
+        deleted += db.execute(
+            sa.delete(Booking).where(
+                Booking.building_id == building_id,
+                Booking.status.in_([BookingStatus.COMPLETED, BookingStatus.CANCELLED]),
+                sa.func.upper(Booking.period) < days(settings.retention_bookings_days),
+            )
+        ).rowcount
+        deleted += db.execute(
+            sa.delete(BuildingRequest).where(
+                BuildingRequest.building_id == building_id,
+                BuildingRequest.status != RequestStatus.OPEN,
+                BuildingRequest.updated_at < days(settings.retention_requests_days),
+            )
+        ).rowcount
+        cutoff = days(settings.retention_guest_passes_days)
+        deleted += db.execute(
+            sa.delete(GuestPass).where(
+                GuestPass.building_id == building_id,
+                sa.or_(GuestPass.expires_at < cutoff, GuestPass.revoked_at < cutoff),
+            )
+        ).rowcount
+    deleted += db.execute(
+        sa.delete(Notification).where(
+            mine(Notification.building_id),
+            Notification.created_at < days(settings.retention_notifications_days),
+        )
+    ).rowcount
+    deleted += db.execute(
+        sa.delete(AuditLog).where(
+            mine(AuditLog.building_id),
+            AuditLog.created_at < months_before(now, settings.retention_audit_log_months),
+        )
+    ).rowcount
+    db.commit()
+    return deleted
+
+
+def purge(db: Session, now: datetime) -> int:
+    """Delete what is past its retention time, in every building. Returns the row count."""
+    deleted = 0
+    for building in db.scalars(sa.select(Building).order_by(Building.created_at)):
+        deleted += _purge(
+            db, building.id, effective_settings(db, building), now, with_building=True
+        )
+    defaults = BuildingSettings.model_validate(BuildingSettings().model_dump() | global_values(db))
+    deleted += _purge(db, None, defaults, now, with_building=False)
+    return deleted
+
+
+def remove_departed(db: Session, now: datetime, auth_admin: AuthAdmin) -> int:
+    """Residents who left over 30 days ago lose their place in the building. Those left
+    with no building are deleted. Returns how many people were deleted."""
+    cutoff = now - timedelta(days=DEPARTED_DAYS)
+    gone = list(
+        db.scalars(
+            sa.delete(Role)
+            .where(Role.status == MemberStatus.LEFT, Role.status_changed_at < cutoff)
+            .returning(Role.user_id)
+        )
+    )
+    db.commit()
+    deleted = 0
+    for user_id in sorted(set(gone)):
+        profile = db.get(Profile, user_id)
+        if profile is None or profile.is_system_admin:
+            continue
+        if db.scalar(sa.select(Role.user_id).where(Role.user_id == user_id).limit(1)):
+            continue  # still in another building
+        try:
+            auth_admin().admin_delete_user(user_id)
+        except RuntimeError:
+            pass  # Supabase Auth isn't set up here (local or tests): the profile only
+        except AuthServiceError as error:
+            if error.status_code != 404:  # 404: already gone
+                log.warning("departed: auth delete failed: %s", error.status_code)
+                continue  # tried again tomorrow
+        except AuthServiceUnavailable:
+            log.warning("departed: auth service unavailable")
+            break  # tried again tomorrow
+        db.delete(profile)
+        db.commit()
+        deleted += 1
+    return deleted
+
+
+def daily(db: Session, now: datetime, auth_admin: AuthAdmin) -> int:
+    """Run the daily jobs if this tick is the day's first after 02:00. Returns the number
+    of rows and people deleted, or 0 when it isn't time."""
+    if not claim_daily(db, now):
+        return 0
+    return purge(db, now) + remove_departed(db, now, auth_admin)

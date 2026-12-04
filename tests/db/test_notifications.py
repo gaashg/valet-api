@@ -1,0 +1,549 @@
+"""Notifications: who hears about what, on which channel, and what never leaks (design
+10, 14.2).
+
+The clock starts on Thursday 10 December 2026 at 06:00 UTC, which is 08:00 in Israel.
+Spot 7 belongs to owner7, spot 12 to owner12, and spot 15 to the booker.
+"""
+
+import json
+from datetime import timedelta
+
+import pytest
+import sqlalchemy as sa
+from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
+
+from app.models import Building, Profile, Spot
+from app.models.enums import MemberStatus
+from app.strings import TELEGRAM
+from tests.auth_helpers import bearer
+from tests.db.conftest import Clock, make_member, make_profile
+from tests.db.notify_helpers import (
+    SECRET,
+    at,
+    book,
+    center,
+    connect_telegram,
+    free,
+    iso,
+    kinds,
+    make_people,
+    rows,
+    subscribe,
+    tick,
+)
+from tests.fake_channels import FakeChannels, FakeDevice
+
+pytestmark = pytest.mark.db
+
+WEBHOOK = {"X-Telegram-Bot-Api-Secret-Token": "test-telegram-webhook-secret-0123456789"}
+CONTACT = {"full_name": "נועה לוי", "phone": "0501234567"}
+
+
+@pytest.fixture
+def people(db: Session, building: Building, spots: list[Spot]) -> dict[str, Profile]:
+    return make_people(db, building, spots)
+
+
+def owner_cancels(client: TestClient, owner: Profile, booking_id: str) -> None:
+    response = client.post(
+        f"/api/bookings/{booking_id}/cancel",
+        json={"reason": "owner_needs_spot"},
+        headers=bearer(owner.user_id),
+    )
+    assert response.status_code == 200, response.text
+
+
+# --- what each action tells whom -----------------------------------------------------
+
+
+def test_booking_tells_the_owner_quietly_and_without_names(
+    client: TestClient,
+    clock: Clock,
+    db: Session,
+    people: dict,
+    spots: list[Spot],
+    channels: FakeChannels,
+) -> None:
+    device = subscribe(client, people["owner7"])
+    free(db, spots[0], at(10), at(12))
+    book(client, people["booker"], spots[0], at(10), at(12))
+
+    [message] = channels.push_service.to(device)
+    assert message["title"] == "חנייה 7 הוזמנה להיום 12:00–14:00"
+    assert message["url"] == "/my-spot"
+    assert message["silent"] is True
+    # Lock-screen safe (design 10.2): no name, phone or email of the booker.
+    text = json.dumps(message, ensure_ascii=False)
+    for private in ("דנה", "+972", "booker@"):
+        assert private not in text
+    [sent] = channels.push_service.sent
+    assert sent.headers["Urgency"] == "normal"
+    assert sent.headers["Authorization"].startswith("vapid t=")
+
+    assert kinds(client, people["owner7"]) == ["spot_booked"]
+    assert center(client, people["owner7"])["unread"] == 1
+    assert kinds(client, people["booker"]) == []
+
+
+def test_the_owner_may_turn_off_spot_booked(
+    client: TestClient, clock: Clock, db: Session, people: dict, spots: list[Spot]
+) -> None:
+    owner = bearer(people["owner7"].user_id)
+    response = client.patch(
+        "/api/profile/notifications", json={"spot_booked": False}, headers=owner
+    )
+    assert response.json()["spot_booked"] is False
+    free(db, spots[0], at(10), at(12))
+    book(client, people["booker"], spots[0], at(10), at(12))
+    assert kinds(client, people["owner7"]) == []
+
+
+def test_owner_cancel_tells_the_booker_on_telegram(
+    client: TestClient,
+    clock: Clock,
+    db: Session,
+    people: dict,
+    spots: list[Spot],
+    channels: FakeChannels,
+) -> None:
+    connect_telegram(db, people["booker"], "555")
+    client.patch(
+        "/api/profile/notifications",
+        json={"preferred_channel": "telegram"},
+        headers=bearer(people["booker"].user_id),
+    )
+    free(db, spots[0], at(10), at(12))
+    booking_id = book(client, people["booker"], spots[0], at(10), at(12))
+    owner_cancels(client, people["owner7"], booking_id)
+
+    assert channels.telegram_api.to("555") == [
+        "ההזמנה לחנייה 7 בוטלה\nהיום 12:00–14:00. החנייה נחוצה לבעלים."
+    ]
+    [button] = channels.telegram_api.sent[0]["reply_markup"]["inline_keyboard"][0]
+    assert button["url"] == "https://app.test.invalid/search"
+
+
+def test_admin_cancel_tells_the_booker_and_the_owner(
+    client: TestClient, clock: Clock, db: Session, people: dict, spots: list[Spot]
+) -> None:
+    free(db, spots[0], at(10), at(12))
+    booking_id = book(client, people["booker"], spots[0], at(10), at(12))
+    response = client.post(
+        f"/api/admin/bookings/{booking_id}/cancel",
+        json={"reason": "maintenance"},
+        headers=bearer(people["admin"].user_id, aal="aal2"),
+    )
+    assert response.status_code == 200, response.text
+    assert kinds(client, people["booker"]) == ["booking_cancelled"]
+    assert kinds(client, people["owner7"]) == ["spot_booking_cancelled", "spot_booked"]
+    [item] = center(client, people["booker"])["items"]
+    assert item["body"] == "היום 12:00–14:00. יש עבודות תחזוקה בחניון."
+
+
+def test_withdrawing_booked_time_tells_the_booker(
+    client: TestClient, clock: Clock, db: Session, people: dict, spots: list[Spot]
+) -> None:
+    free(db, spots[0], at(10), at(12))
+    book(client, people["booker"], spots[0], at(10), at(12))
+    query = {
+        "spot_id": str(spots[0].id),
+        "start": iso(at(10)),
+        "end": iso(at(12)),
+        "reason": "owner_needs_spot",
+    }
+    response = client.delete(
+        "/api/availability", params=query, headers=bearer(people["owner7"].user_id)
+    )
+    assert response.status_code == 200, response.text
+    assert kinds(client, people["booker"]) == ["booking_cancelled"]
+
+
+def test_the_booker_cancelling_tells_no_one(
+    client: TestClient, clock: Clock, db: Session, people: dict, spots: list[Spot]
+) -> None:
+    free(db, spots[0], at(10), at(12))
+    booking_id = book(client, people["booker"], spots[0], at(10), at(12))
+    response = client.post(
+        f"/api/bookings/{booking_id}/cancel", json={}, headers=bearer(people["booker"].user_id)
+    )
+    assert response.status_code == 200
+    assert [row.kind for row in rows(db)] == ["spot_booked"]
+
+
+def test_join_tells_the_admins_and_approval_tells_the_resident(
+    client: TestClient, db: Session, people: dict, building: Building, channels: FakeChannels
+) -> None:
+    newcomer = make_profile(db, "new@example.org", name="רון שלום")
+    response = client.post(
+        "/api/join",
+        json={"join_code": building.join_code, **CONTACT},
+        headers=bearer(newcomer.user_id),
+    )
+    assert response.status_code == 201, response.text
+    assert kinds(client, people["admin"]) == ["join_request"]
+
+    admin = bearer(people["admin"].user_id, aal="aal2")
+    for action in ("approve", "suspend", "approve"):
+        path = f"/api/admin/members/{newcomer.user_id}/{action}"
+        assert client.post(path, headers=admin).status_code == 204
+    # Only the first approval: the end of a suspension is not a welcome.
+    assert kinds(client, newcomer) == ["member_approved"]
+    [item] = center(client, newcomer)["items"]
+    assert item["title"] == "הבקשה להצטרף לשכנייה של Test building אושרה"
+    [(to, email)] = channels.mailer.sent
+    assert to == "new@example.org"
+    assert email.subject == "ברוכים הבאים לשכנייה של Test building"
+    assert "https://app.test.invalid/" in email.text
+
+
+# --- channels: fallback, retry, cleanup ----------------------------------------------
+
+
+def test_falls_back_to_telegram_when_push_fails(
+    client: TestClient,
+    clock: Clock,
+    db: Session,
+    people: dict,
+    spots: list[Spot],
+    channels: FakeChannels,
+) -> None:
+    device = subscribe(client, people["booker"])
+    connect_telegram(db, people["booker"], "555")
+    channels.push_service.status[device.endpoint] = 500
+    free(db, spots[0], at(10), at(12))
+    booking_id = book(client, people["booker"], spots[0], at(10), at(12))
+    owner_cancels(client, people["owner7"], booking_id)
+
+    [row] = [r for r in rows(db) if r.kind == "booking_cancelled"]
+    assert row.delivery == {"push": "failed", "telegram": "sent", "tries": 1, "state": "done"}
+    assert len(channels.telegram_api.to("555")) == 1
+
+
+def test_only_the_preferred_channel_when_it_works(
+    client: TestClient,
+    clock: Clock,
+    db: Session,
+    people: dict,
+    spots: list[Spot],
+    channels: FakeChannels,
+) -> None:
+    device = subscribe(client, people["booker"])
+    connect_telegram(db, people["booker"], "555")
+    free(db, spots[0], at(10), at(12))
+    booking_id = book(client, people["booker"], spots[0], at(10), at(12))
+    owner_cancels(client, people["owner7"], booking_id)
+    assert len(channels.push_service.to(device)) == 1
+    assert channels.telegram_api.to("555") == []
+
+
+def test_a_failed_send_is_retried_by_the_tick(
+    client: TestClient,
+    clock: Clock,
+    db: Session,
+    people: dict,
+    spots: list[Spot],
+    channels: FakeChannels,
+) -> None:
+    device = subscribe(client, people["booker"])
+    channels.push_service.status[device.endpoint] = 503
+    free(db, spots[0], at(10), at(12))
+    booking_id = book(client, people["booker"], spots[0], at(10), at(12))
+    owner_cancels(client, people["owner7"], booking_id)
+    [row] = [r for r in rows(db) if r.kind == "booking_cancelled"]
+    assert row.delivery == {"push": "failed", "tries": 1, "state": "retry"}
+
+    del channels.push_service.status[device.endpoint]
+    clock.now += timedelta(minutes=5)
+    assert tick(client)["notifications_sent"] == 1
+    [row] = [r for r in rows(db) if r.kind == "booking_cancelled"]
+    assert row.delivery == {"push": "sent", "tries": 2, "state": "done"}
+    assert tick(client)["notifications_sent"] == 0
+    assert len(channels.push_service.to(device)) == 1
+
+
+def test_a_crash_while_sending_loses_nothing(
+    client: TestClient,
+    clock: Clock,
+    db: Session,
+    people: dict,
+    spots: list[Spot],
+    channels: FakeChannels,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    device = subscribe(client, people["owner7"])
+    assert channels.channels.push is not None
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("push service down")
+
+    free(db, spots[0], at(10), at(12))
+    with monkeypatch.context() as patch:
+        patch.setattr(channels.channels.push, "send", broken)
+        book(client, people["booker"], spots[0], at(10), at(12))  # the booking still succeeds
+    [row] = rows(db)
+    assert row.delivery == {}
+
+    assert tick(client)["notifications_sent"] == 1
+    assert len(channels.push_service.to(device)) == 1
+
+
+def test_a_gone_device_and_a_blocked_bot_are_unlinked(
+    client: TestClient,
+    clock: Clock,
+    db: Session,
+    people: dict,
+    spots: list[Spot],
+    channels: FakeChannels,
+) -> None:
+    device = subscribe(client, people["booker"])
+    connect_telegram(db, people["booker"], "555")
+    channels.push_service.status[device.endpoint] = 410
+    channels.telegram_api.status["555"] = 403
+    free(db, spots[0], at(10), at(12))
+    booking_id = book(client, people["booker"], spots[0], at(10), at(12))
+    owner_cancels(client, people["owner7"], booking_id)
+
+    [row] = [r for r in rows(db) if r.kind == "booking_cancelled"]
+    assert row.delivery == {"push": "gone", "telegram": "gone", "tries": 1, "state": "done"}
+    profile = db.get_one(Profile, people["booker"].user_id)
+    assert profile.push_subscriptions is None
+    assert profile.telegram_chat_id is None
+    assert kinds(client, people["booker"]) == ["booking_cancelled"]  # still in the app
+
+
+# --- the reminder before the end -----------------------------------------------------
+
+
+def test_reminder_15_minutes_before_the_end_once(
+    client: TestClient,
+    clock: Clock,
+    db: Session,
+    people: dict,
+    spots: list[Spot],
+    channels: FakeChannels,
+) -> None:
+    device = subscribe(client, people["booker"])
+    free(db, spots[0], at(7), at(9))
+    booking_id = book(client, people["booker"], spots[0], at(7), at(8))
+
+    clock.now = at(7) + timedelta(minutes=40)
+    assert tick(client)["reminders"] == 0
+    clock.now = at(7) + timedelta(minutes=45)
+    assert tick(client)["reminders"] == 1
+    clock.now = at(7) + timedelta(minutes=50)
+    assert tick(client)["reminders"] == 0
+
+    [message] = channels.push_service.to(device)
+    assert message["title"] == "חנייה 7 מתפנה ב-10:00"
+    assert message["body"].startswith("עוד 15 דקות.")
+    assert channels.push_service.sent[0].headers["Urgency"] == "high"
+
+    # Extended: reminded again before the new end.
+    response = client.post(
+        f"/api/bookings/{booking_id}/extend",
+        json={"end": iso(at(9))},
+        headers=bearer(people["booker"].user_id),
+    )
+    assert response.status_code == 200, response.text
+    clock.now = at(8) + timedelta(minutes=50)
+    assert tick(client)["reminders"] == 1
+    assert channels.push_service.to(device)[-1]["title"] == "חנייה 7 מתפנה ב-11:00"
+
+
+def test_guest_reminder_says_it_is_for_the_guest(
+    client: TestClient, clock: Clock, db: Session, people: dict, spots: list[Spot]
+) -> None:
+    free(db, spots[0], at(7), at(8))
+    book(client, people["booker"], spots[0], at(7), at(8), for_guest=True)
+    clock.now = at(7) + timedelta(minutes=50)
+    assert tick(client)["reminders"] == 1
+    [item] = center(client, people["booker"])["items"]
+    assert item["kind"] == "guest_reminder"
+    assert item["title"] == "החנייה שהוזמנה לאורח (חנייה 7) מסתיימת ב-10:00"
+
+
+def test_no_reminder_for_a_booking_that_has_not_started(
+    client: TestClient, clock: Clock, db: Session, people: dict, spots: list[Spot]
+) -> None:
+    free(db, spots[0], at(7), at(8))
+    book(client, people["booker"], spots[0], at(7), at(8))
+    clock.now = at(6) + timedelta(minutes=50)  # 10 minutes before it starts
+    assert tick(client)["reminders"] == 0
+
+
+# --- the center and what never leaks -------------------------------------------------
+
+
+def test_the_center_shows_only_your_own(
+    client: TestClient, clock: Clock, db: Session, people: dict, spots: list[Spot]
+) -> None:
+    free(db, spots[0], at(10), at(12))
+    book(client, people["booker"], spots[0], at(10), at(12))
+    [owners] = center(client, people["owner7"])["items"]
+
+    booker = bearer(people["booker"].user_id)
+    assert center(client, people["booker"])["items"] == []
+    response = client.post("/api/notifications/read", json={"ids": [owners["id"]]}, headers=booker)
+    assert response.json() == {"unread": 0}
+    assert center(client, people["owner7"])["unread"] == 1  # someone else can't mark it
+
+    owner = bearer(people["owner7"].user_id)
+    assert client.get("/api/notifications/unread", headers=owner).json() == {"unread": 1}
+    response = client.post("/api/notifications/read", json={}, headers=owner)
+    assert response.json() == {"unread": 0}
+    assert center(client, people["owner7"])["items"][0]["read"] is True
+
+
+def test_the_content_is_encrypted_at_rest(
+    client: TestClient, clock: Clock, db: Session, people: dict, spots: list[Spot]
+) -> None:
+    free(db, spots[0], at(10), at(12))
+    book(client, people["booker"], spots[0], at(10), at(12))
+    raw, delivery = db.execute(sa.text("SELECT content_enc, delivery FROM notifications")).one()
+    assert b"spot" not in raw and b"2026" not in raw
+    assert set(delivery) <= {"push", "telegram", "email", "tries", "state"}
+
+
+def test_old_notifications_leave_the_center(
+    client: TestClient, clock: Clock, db: Session, people: dict, spots: list[Spot]
+) -> None:
+    free(db, spots[0], at(10), at(12))
+    book(client, people["booker"], spots[0], at(10), at(12))
+    clock.now += timedelta(days=15)
+    assert center(client, people["owner7"]) == {"items": [], "unread": 0}
+
+
+# --- settings and connecting channels ------------------------------------------------
+
+
+def test_settings_defaults(client: TestClient, people: dict, channels: FakeChannels) -> None:
+    response = client.get("/api/profile/notifications", headers=bearer(people["booker"].user_id))
+    assert response.json() == {
+        "preferred_channel": "push",
+        "spot_booked": True,
+        "spot_vacated": False,
+        "guest_vacated": False,
+        "requests": True,
+        "request_hours_start": "07:00",
+        "request_hours_end": "22:00",
+        "requests_muted_today": False,
+        "push_available": True,
+        "telegram_available": True,
+        "vapid_public_key": channels.vapid.public_b64,
+        "push_devices": 0,
+        "telegram_connected": False,
+    }
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "https://169.254.169.254/latest/meta-data",
+        "http://fcm.googleapis.com/fcm/send/x",
+        "https://fcm.googleapis.com.evil.example/x",
+        "https://evil.example/.push.apple.com",
+        "https://fcm.googleapis.com:8443/x",
+        "https://localhost/x",
+    ],
+)
+def test_push_endpoints_must_be_real_push_services(
+    client: TestClient, people: dict, endpoint: str
+) -> None:
+    body = FakeDevice().subscription() | {"endpoint": endpoint}
+    response = client.post("/api/profile/push", json=body, headers=bearer(people["booker"].user_id))
+    assert response.status_code == 422
+
+
+def test_push_keys_must_be_real_keys(client: TestClient, people: dict) -> None:
+    body = FakeDevice().subscription()
+    body["keys"]["p256dh"] = "BA" + "A" * 85  # 65 bytes, not a point on the curve
+    response = client.post("/api/profile/push", json=body, headers=bearer(people["booker"].user_id))
+    assert response.status_code == 422
+
+
+def test_a_device_subscribes_once_and_can_leave(
+    client: TestClient, db: Session, people: dict
+) -> None:
+    headers = bearer(people["booker"].user_id)
+    device = FakeDevice()
+    for _ in range(2):
+        response = client.post("/api/profile/push", json=device.subscription(), headers=headers)
+    assert response.json()["push_devices"] == 1
+    response = client.post(
+        "/api/profile/push/remove", json={"endpoint": device.endpoint}, headers=headers
+    )
+    assert response.json()["push_devices"] == 0
+
+
+def test_the_test_message_goes_to_every_channel_once_a_minute(
+    client: TestClient, clock: Clock, db: Session, people: dict, channels: FakeChannels
+) -> None:
+    device = subscribe(client, people["booker"])
+    connect_telegram(db, people["booker"], "555")
+    headers = bearer(people["booker"].user_id)
+    response = client.post("/api/profile/notifications/test", headers=headers)
+    assert response.json() == {"push": "sent", "telegram": "sent"}
+    assert channels.push_service.to(device)[0]["title"] == "התראת בדיקה"
+    response = client.post("/api/profile/notifications/test", headers=headers)
+    assert response.status_code == 429
+
+
+def test_telegram_link_is_one_time_and_expires(
+    client: TestClient, clock: Clock, db: Session, people: dict, channels: FakeChannels
+) -> None:
+    headers = bearer(people["booker"].user_id)
+    link = client.post("/api/profile/telegram", headers=headers).json()["link"]
+    prefix = "https://t.me/shchenia_test_bot?start="
+    assert link.startswith(prefix)
+    token = link.removeprefix(prefix)
+
+    def start(chat_id: int, secret: dict[str, str] = WEBHOOK) -> int:
+        update = {
+            "message": {"chat": {"id": chat_id, "type": "private"}, "text": f"/start {token}"}
+        }
+        return client.post("/api/internal/telegram", json=update, headers=secret).status_code
+
+    assert start(777, {}) == 401
+    assert start(777, {"X-Telegram-Bot-Api-Secret-Token": "wrong" * 8}) == 401
+    assert start(777) == 200
+    assert channels.telegram_api.to("777") == [TELEGRAM["linked"]]
+    db.expire_all()
+    profile = db.get_one(Profile, people["booker"].user_id)
+    assert profile.telegram_chat_id == "777"
+    # No push device, so Telegram becomes the preferred channel.
+    assert profile.preferred_channel == "telegram"
+
+    assert start(888) == 200  # the same link again, from another chat
+    assert channels.telegram_api.to("888") == [TELEGRAM["link_invalid"]]
+
+    link = client.post("/api/profile/telegram", headers=headers).json()["link"]
+    token = link.removeprefix(prefix)
+    clock.now += timedelta(minutes=11)
+    assert start(999) == 200
+    assert channels.telegram_api.to("999") == [TELEGRAM["link_invalid"]]
+
+    response = client.delete("/api/profile/telegram", headers=headers)
+    assert response.json()["telegram_connected"] is False
+
+
+def test_a_pending_member_can_connect_channels(
+    client: TestClient, db: Session, building: Building
+) -> None:
+    pending = make_profile(db, "pending@example.org")
+    make_member(db, building, pending, status=MemberStatus.PENDING)
+    response = client.post(
+        "/api/profile/push", json=FakeDevice().subscription(), headers=bearer(pending.user_id)
+    )
+    assert response.status_code == 200
+
+
+# --- internal routes -----------------------------------------------------------------
+
+
+def test_keepalive_takes_the_vercel_bearer(client: TestClient, db: Session) -> None:
+    ok = client.get("/api/internal/keepalive", headers={"Authorization": f"Bearer {SECRET}"})
+    assert ok.status_code == 200
+    assert client.get("/api/internal/keepalive").status_code == 401
+    wrong = client.get("/api/internal/keepalive", headers={"Authorization": "Bearer nope"})
+    assert wrong.status_code == 401

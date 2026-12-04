@@ -1,0 +1,572 @@
+"""Joining a building, invites and admin approval (design 7.2, 7.3, 8.7; tasks cycle 2)."""
+
+import threading
+from datetime import UTC, datetime, timedelta
+
+import httpx
+import pytest
+import sqlalchemy as sa
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
+
+from app.errors import ApiError
+from app.mail.sender import get_mailer
+from app.models import AuditLog, Building, Invite, Profile, Role, Spot
+from app.models.enums import InviteKind, MemberRole, MemberStatus
+from app.services.members import Contact, accept_invite, hash_token
+from app.services.spots import assign, residents_of
+from tests.auth_helpers import bearer
+from tests.db.conftest import make_member, make_profile
+from tests.fake_mail import FakeMailer
+
+pytestmark = pytest.mark.db
+
+CONTACT = {"full_name": "נועה לוי", "phone": "050-123-4567"}
+
+
+def code(response: httpx.Response) -> str:
+    return response.json()["code"]
+
+
+def spot(spots: list[Spot], number: str) -> Spot:
+    return next(s for s in spots if s.number == number)
+
+
+def held(db: Session, spots: list[Spot], number: str) -> set:
+    db.expire_all()
+    return residents_of(db.get_one(Spot, spot(spots, number).id))
+
+
+def status_of(db: Session, building: Building, profile: Profile) -> MemberStatus | None:
+    db.expire_all()
+    role = db.scalar(
+        sa.select(Role).where(Role.building_id == building.id, Role.user_id == profile.user_id)
+    )
+    return None if role is None else role.status
+
+
+def give_spot(db: Session, spots: list[Spot], number: str, profile: Profile) -> None:
+    assign(spot(spots, number), profile.user_id)
+    db.commit()
+
+
+@pytest.fixture
+def admin(db: Session, building: Building) -> Profile:
+    profile = make_profile(db, "admin@example.org", name="ועד הבית")
+    make_member(db, building, profile, role=MemberRole.BUILDING_ADMIN)
+    return profile
+
+
+@pytest.fixture
+def as_admin(admin: Profile) -> dict[str, str]:
+    return bearer(admin.user_id, aal="aal2")
+
+
+@pytest.fixture
+def mailer(app: FastAPI) -> FakeMailer:
+    fake = FakeMailer()
+    app.dependency_overrides[get_mailer] = lambda: fake
+    return fake
+
+
+# --- join with the building code ------------------------------------------------------
+
+
+def test_check_code_lists_spots_any_case(
+    client: TestClient, resident: Profile, building: Building, spots: list[Spot]
+) -> None:
+    body = {"join_code": f"  {building.join_code.swapcase()} "}
+    response = client.post("/api/join/check", json=body, headers=bearer(resident.user_id))
+    assert response.status_code == 200
+    assert response.json() == {"building_name": "Test building", "spots": ["7", "12", "15"]}
+
+
+def test_wrong_code(client: TestClient, resident: Profile, building: Building) -> None:
+    headers = bearer(resident.user_id)
+    response = client.post("/api/join/check", json={"join_code": "NOPE"}, headers=headers)
+    assert (response.status_code, code(response)) == (400, "INVALID_JOIN_CODE")
+    response = client.post("/api/join", json={"join_code": "NOPE", **CONTACT}, headers=headers)
+    assert code(response) == "INVALID_JOIN_CODE"
+
+
+def test_join_needs_login(client: TestClient, building: Building) -> None:
+    response = client.post("/api/join", json={"join_code": building.join_code, **CONTACT})
+    assert response.status_code == 401
+
+
+def test_join_makes_a_pending_member_with_the_chosen_spot(
+    client: TestClient, db: Session, resident: Profile, building: Building, spots: list[Spot]
+) -> None:
+    body = {"join_code": building.join_code, "spots": ["12"], **CONTACT}
+    response = client.post("/api/join", json=body, headers=bearer(resident.user_id))
+    assert response.status_code == 201
+    assert response.json()["status"] == "pending"
+    assert response.json()["spots"] == ["12"]
+    assert held(db, spots, "12") == {resident.user_id}
+    db.refresh(resident)
+    assert (resident.full_name, resident.phone) == ("נועה לוי", "0501234567")
+    [entry] = db.scalars(sa.select(AuditLog).where(AuditLog.action == "member.join")).all()
+    assert entry.change == {"spots": ["12"]}
+
+
+def test_pending_member_is_blocked_from_member_and_admin_routes(
+    client: TestClient, resident: Profile, building: Building, spots: list[Spot]
+) -> None:
+    headers = bearer(resident.user_id, aal="aal2")
+    client.post("/api/join", json={"join_code": building.join_code, **CONTACT}, headers=headers)
+    response = client.get("/api/admin/members", headers=headers)
+    assert (response.status_code, code(response)) == (403, "NOT_ACTIVE_MEMBER")
+
+
+def test_join_without_a_spot(
+    client: TestClient, resident: Profile, building: Building, spots: list[Spot]
+) -> None:
+    body = {"join_code": building.join_code, "spots": [], **CONTACT}
+    response = client.post("/api/join", json=body, headers=bearer(resident.user_id))
+    assert response.status_code == 201
+    assert response.json()["spots"] == []
+
+
+def test_unknown_or_inactive_spot_saves_nothing(
+    client: TestClient, db: Session, resident: Profile, building: Building, spots: list[Spot]
+) -> None:
+    spot(spots, "15").is_active = False
+    db.commit()
+    for numbers in (["12", "99"], ["15"]):
+        body = {"join_code": building.join_code, "spots": numbers, **CONTACT}
+        response = client.post("/api/join", json=body, headers=bearer(resident.user_id))
+        assert (response.status_code, code(response)) == (400, "SPOT_NOT_FOUND")
+    assert status_of(db, building, resident) is None
+    assert held(db, spots, "12") == set()
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("phone", "abc"), ("phone", "12"), ("full_name", " א "), ("full_name", "")],
+)
+def test_contact_details_are_checked(
+    client: TestClient, resident: Profile, building: Building, field: str, value: str
+) -> None:
+    body = {"join_code": building.join_code, **CONTACT, field: value}
+    response = client.post("/api/join", json=body, headers=bearer(resident.user_id))
+    assert response.status_code == 422
+    assert response.json()["fields"] == [field]
+
+
+def test_join_twice(client: TestClient, resident: Profile, building: Building) -> None:
+    body = {"join_code": building.join_code, **CONTACT}
+    client.post("/api/join", json=body, headers=bearer(resident.user_id))
+    response = client.post("/api/join", json=body, headers=bearer(resident.user_id))
+    assert (response.status_code, code(response)) == (409, "ALREADY_MEMBER")
+
+
+def test_a_resident_who_left_may_join_again(
+    client: TestClient, db: Session, resident: Profile, building: Building
+) -> None:
+    make_member(db, building, resident, status=MemberStatus.LEFT)
+    body = {"join_code": building.join_code, **CONTACT}
+    response = client.post("/api/join", json=body, headers=bearer(resident.user_id))
+    assert response.status_code == 201
+    assert status_of(db, building, resident) == MemberStatus.PENDING
+
+
+# --- admin: members -------------------------------------------------------------------
+
+
+def test_admin_lists_members_pending_first_without_email(
+    client: TestClient,
+    db: Session,
+    admin: Profile,
+    as_admin: dict[str, str],
+    resident: Profile,
+    building: Building,
+    spots: list[Spot],
+) -> None:
+    make_member(db, building, resident, status=MemberStatus.PENDING)
+    give_spot(db, spots, "12", resident)
+    gone = make_profile(db, "gone@example.org")
+    make_member(db, building, gone, status=MemberStatus.LEFT)
+    response = client.get("/api/admin/members", headers=as_admin)
+    assert response.status_code == 200
+    rows = response.json()
+    assert [r["user_id"] for r in rows] == [str(resident.user_id), str(admin.user_id)]
+    assert rows[0]["full_name"] == "דנה כהן"
+    assert rows[0]["phone"] == "+972541234567"
+    assert rows[0]["spots"] == ["12"]
+    assert "example.org" not in response.text
+
+
+def test_admin_routes_need_an_admin_with_two_factor(
+    client: TestClient, db: Session, admin: Profile, resident: Profile, building: Building
+) -> None:
+    make_member(db, building, resident)
+    response = client.get("/api/admin/members", headers=bearer(resident.user_id, aal="aal2"))
+    assert (response.status_code, code(response)) == (403, "FORBIDDEN")
+    response = client.get("/api/admin/members", headers=bearer(admin.user_id))
+    assert (response.status_code, code(response)) == (403, "MFA_REQUIRED")
+
+
+def act(client: TestClient, headers: dict[str, str], profile: Profile, action: str):
+    return client.post(f"/api/admin/members/{profile.user_id}/{action}", headers=headers)
+
+
+def test_approve_then_suspend_then_approve_again(
+    client: TestClient,
+    db: Session,
+    as_admin: dict[str, str],
+    resident: Profile,
+    building: Building,
+) -> None:
+    make_member(db, building, resident, status=MemberStatus.PENDING)
+    for action, status in [
+        ("approve", MemberStatus.ACTIVE),
+        ("suspend", MemberStatus.SUSPENDED),
+        ("approve", MemberStatus.ACTIVE),
+    ]:
+        assert act(client, as_admin, resident, action).status_code == 204
+        assert status_of(db, building, resident) == status
+    actions = db.scalars(sa.select(AuditLog.action).order_by(AuditLog.id)).all()
+    assert actions[-3:] == ["member.approve", "member.suspend", "member.approve"]
+
+
+def test_approved_member_gets_in(
+    client: TestClient,
+    db: Session,
+    as_admin: dict[str, str],
+    resident: Profile,
+    building: Building,
+) -> None:
+    make_member(db, building, resident, status=MemberStatus.PENDING)
+    act(client, as_admin, resident, "approve")
+    response = client.get("/api/me", headers=bearer(resident.user_id))
+    assert response.json()["memberships"][0]["status"] == "active"
+
+
+def test_left_unassigns_every_spot(
+    client: TestClient,
+    db: Session,
+    as_admin: dict[str, str],
+    resident: Profile,
+    building: Building,
+    spots: list[Spot],
+) -> None:
+    make_member(db, building, resident)
+    give_spot(db, spots, "7", resident)
+    give_spot(db, spots, "12", resident)
+    assert act(client, as_admin, resident, "left").status_code == 204
+    assert status_of(db, building, resident) == MemberStatus.LEFT
+    assert held(db, spots, "7") == held(db, spots, "12") == set()
+    response = client.get("/api/admin/members", headers=as_admin)
+    assert str(resident.user_id) not in response.text
+
+
+def test_reject_removes_the_request(
+    client: TestClient,
+    db: Session,
+    as_admin: dict[str, str],
+    resident: Profile,
+    building: Building,
+    spots: list[Spot],
+) -> None:
+    make_member(db, building, resident, status=MemberStatus.PENDING)
+    give_spot(db, spots, "12", resident)
+    assert act(client, as_admin, resident, "reject").status_code == 204
+    assert status_of(db, building, resident) is None
+    assert held(db, spots, "12") == set()
+    body = {"join_code": building.join_code, **CONTACT}
+    assert client.post("/api/join", json=body, headers=bearer(resident.user_id)).status_code == 201
+
+
+@pytest.mark.parametrize(
+    ("status", "action"),
+    [
+        (MemberStatus.PENDING, "suspend"),
+        (MemberStatus.ACTIVE, "approve"),
+        (MemberStatus.ACTIVE, "reject"),
+        (MemberStatus.LEFT, "approve"),
+    ],
+)
+def test_impossible_changes(
+    client: TestClient,
+    db: Session,
+    as_admin: dict[str, str],
+    resident: Profile,
+    building: Building,
+    status: MemberStatus,
+    action: str,
+) -> None:
+    make_member(db, building, resident, status=status)
+    response = act(client, as_admin, resident, action)
+    assert (response.status_code, code(response)) == (409, "INVALID_STATUS_CHANGE")
+    assert status_of(db, building, resident) == status
+
+
+def test_admin_cannot_change_self_or_another_admin(
+    client: TestClient,
+    db: Session,
+    admin: Profile,
+    as_admin: dict[str, str],
+    building: Building,
+) -> None:
+    response = act(client, as_admin, admin, "suspend")
+    assert (response.status_code, code(response)) == (400, "CANNOT_CHANGE_SELF")
+    other = make_profile(db, "other-admin@example.org")
+    make_member(db, building, other, role=MemberRole.BUILDING_ADMIN)
+    response = act(client, as_admin, other, "suspend")
+    assert (response.status_code, code(response)) == (403, "FORBIDDEN")
+
+
+def test_member_of_another_building_is_not_found(
+    client: TestClient, db: Session, as_admin: dict[str, str], resident: Profile
+) -> None:
+    other = Building(name="Other", join_code="OTHER")
+    db.add(other)
+    db.commit()
+    make_member(db, other, resident, status=MemberStatus.PENDING)
+    response = act(client, as_admin, resident, "approve")
+    assert (response.status_code, code(response)) == (404, "MEMBER_NOT_FOUND")
+    assert status_of(db, other, resident) == MemberStatus.PENDING
+
+
+def test_unknown_action(client: TestClient, as_admin: dict[str, str], resident: Profile) -> None:
+    assert act(client, as_admin, resident, "promote").status_code == 422
+
+
+# --- invites --------------------------------------------------------------------------
+
+
+def invite(client: TestClient, headers: dict[str, str], kind: str, spots: list[str], **extra):
+    return client.post(
+        "/api/admin/invites", json={"kind": kind, "spots": spots, **extra}, headers=headers
+    )
+
+
+def token_of(response: httpx.Response) -> str:
+    link = response.json()["link"]
+    assert link.startswith("https://app.test.invalid/invite#")
+    return link.split("#", 1)[1]
+
+
+def test_create_invite_stores_only_the_hash(
+    client: TestClient, db: Session, as_admin: dict[str, str], spots: list[Spot]
+) -> None:
+    response = invite(client, as_admin, "add", ["12"])
+    assert response.status_code == 201
+    token = token_of(response)
+    assert len(token) >= 22  # 128 bits
+    assert response.json()["emailed"] is False
+    [row] = db.scalars(sa.select(Invite)).all()
+    assert row.token_hash == hash_token(token)
+    assert row.spot_ids == [spot(spots, "12").id]
+    expires = datetime.fromisoformat(response.json()["expires_at"])
+    assert timedelta(days=6, hours=23) < expires - datetime.now(UTC) <= timedelta(days=7)
+
+
+def test_invite_by_email_sends_without_storing_the_address(
+    client: TestClient, db: Session, as_admin: dict[str, str], spots: list[Spot], mailer: FakeMailer
+) -> None:
+    response = invite(client, as_admin, "add", [], email="New.Tenant@Example.org")
+    assert response.json()["emailed"] is True
+    [(to, email)] = mailer.sent
+    assert to == "new.tenant@example.org"
+    assert response.json()["link"] in email.text
+    assert "Test building" in email.subject
+    dumped = db.execute(sa.text("SELECT * FROM invites, audit_log")).all()
+    assert "tenant" not in repr(dumped).lower()
+
+
+def test_invite_email_failure_still_gives_the_link(
+    client: TestClient, as_admin: dict[str, str], mailer: FakeMailer
+) -> None:
+    mailer.broken = True
+    response = invite(client, as_admin, "add", [], email="new@example.org")
+    assert response.status_code == 201
+    assert response.json()["emailed"] is False
+
+
+def test_invite_input_errors(
+    client: TestClient, as_admin: dict[str, str], spots: list[Spot]
+) -> None:
+    response = invite(client, as_admin, "replace", [])
+    assert (response.status_code, code(response)) == (400, "REPLACE_NEEDS_SPOT")
+    response = invite(client, as_admin, "add", ["99"])
+    assert (response.status_code, code(response)) == (400, "SPOT_NOT_FOUND")
+    response = invite(client, as_admin, "add", [], email="not an email")
+    assert (response.status_code, code(response)) == (422, "INVALID_EMAIL")
+
+
+def test_only_an_admin_invites(
+    client: TestClient, db: Session, resident: Profile, building: Building
+) -> None:
+    make_member(db, building, resident)
+    response = invite(client, bearer(resident.user_id, aal="aal2"), "add", [])
+    assert response.status_code == 403
+
+
+def test_check_invite_needs_no_login(
+    client: TestClient, as_admin: dict[str, str], spots: list[Spot]
+) -> None:
+    token = token_of(invite(client, as_admin, "add", ["12", "7"]))
+    response = client.post("/api/invites/check", json={"token": token})
+    assert response.json() == {"building_name": "Test building", "spots": ["7", "12"]}
+    response = client.post("/api/invites/check", json={"token": "x" * 22})
+    assert (response.status_code, code(response)) == (400, "INVITE_INVALID")
+
+
+def test_accept_add_invite(
+    client: TestClient,
+    db: Session,
+    as_admin: dict[str, str],
+    resident: Profile,
+    building: Building,
+    spots: list[Spot],
+) -> None:
+    partner = make_profile(db, "partner@example.org")
+    make_member(db, building, partner)
+    give_spot(db, spots, "12", partner)
+    token = token_of(invite(client, as_admin, "add", ["12"]))
+    response = client.post(
+        "/api/invites/accept", json={"token": token, **CONTACT}, headers=bearer(resident.user_id)
+    )
+    assert response.status_code == 200
+    assert response.json()["status"] == "active"
+    assert held(db, spots, "12") == {partner.user_id, resident.user_id}
+    assert status_of(db, building, partner) == MemberStatus.ACTIVE
+
+    again = client.post(
+        "/api/invites/accept", json={"token": token, **CONTACT}, headers=bearer(partner.user_id)
+    )
+    assert (again.status_code, code(again)) == (400, "INVITE_INVALID")
+
+
+def test_accept_replace_invite(
+    client: TestClient,
+    db: Session,
+    as_admin: dict[str, str],
+    resident: Profile,
+    building: Building,
+    spots: list[Spot],
+) -> None:
+    old_tenant = make_profile(db, "old@example.org")
+    make_member(db, building, old_tenant)
+    give_spot(db, spots, "12", old_tenant)
+    give_spot(db, spots, "7", old_tenant)
+    neighbour = make_profile(db, "neighbour@example.org")
+    make_member(db, building, neighbour)
+    give_spot(db, spots, "15", neighbour)
+
+    token = token_of(invite(client, as_admin, "replace", ["12"]))
+    response = client.post(
+        "/api/invites/accept", json={"token": token, **CONTACT}, headers=bearer(resident.user_id)
+    )
+    assert response.status_code == 200
+    assert held(db, spots, "12") == {resident.user_id}
+    assert held(db, spots, "7") == set()  # the departed tenant is cut off entirely
+    assert status_of(db, building, old_tenant) == MemberStatus.LEFT
+    assert status_of(db, building, neighbour) == MemberStatus.ACTIVE
+    assert held(db, spots, "15") == {neighbour.user_id}
+    actions = db.scalars(sa.select(AuditLog.action)).all()
+    assert "member.left" in actions
+    assert "invite.accept" in actions
+
+
+def test_expired_invite(
+    client: TestClient, db: Session, as_admin: dict[str, str], resident: Profile
+) -> None:
+    token = token_of(invite(client, as_admin, "add", []))
+    db.execute(sa.update(Invite).values(expires_at=datetime.now(UTC) - timedelta(minutes=1)))
+    db.commit()
+    response = client.post(
+        "/api/invites/accept", json={"token": token, **CONTACT}, headers=bearer(resident.user_id)
+    )
+    assert code(response) == "INVITE_INVALID"
+
+
+def test_invite_activates_a_pending_member_but_not_a_suspended_one(
+    client: TestClient,
+    db: Session,
+    as_admin: dict[str, str],
+    resident: Profile,
+    building: Building,
+) -> None:
+    make_member(db, building, resident, status=MemberStatus.PENDING)
+    token = token_of(invite(client, as_admin, "add", []))
+    body = {"token": token, **CONTACT}
+    client.post("/api/invites/accept", json=body, headers=bearer(resident.user_id))
+    assert status_of(db, building, resident) == MemberStatus.ACTIVE
+
+    suspended = make_profile(db, "suspended@example.org")
+    make_member(db, building, suspended, status=MemberStatus.SUSPENDED)
+    token = token_of(invite(client, as_admin, "add", []))
+    response = client.post(
+        "/api/invites/accept", json={"token": token, **CONTACT}, headers=bearer(suspended.user_id)
+    )
+    assert (response.status_code, code(response)) == (403, "NOT_ACTIVE_MEMBER")
+    assert status_of(db, building, suspended) == MemberStatus.SUSPENDED
+
+
+def test_list_invites_shows_who_used_them(
+    client: TestClient,
+    db: Session,
+    as_admin: dict[str, str],
+    resident: Profile,
+    spots: list[Spot],
+) -> None:
+    used = token_of(invite(client, as_admin, "add", ["7"]))
+    invite(client, as_admin, "add", [])
+    expired = token_of(invite(client, as_admin, "add", []))
+    db.execute(
+        sa.update(Invite)
+        .where(Invite.token_hash == hash_token(expired))
+        .values(expires_at=datetime.now(UTC) - timedelta(minutes=1))
+    )
+    db.commit()
+    body = {"token": used, **CONTACT}
+    client.post("/api/invites/accept", json=body, headers=bearer(resident.user_id))
+
+    rows = client.get("/api/admin/invites", headers=as_admin).json()
+    assert sorted(r["state"] for r in rows) == ["expired", "open", "used"]
+    [used_row] = [r for r in rows if r["state"] == "used"]
+    assert used_row["used_by_name"] == "נועה לוי"
+    assert used_row["spots"] == ["7"]
+
+
+def test_an_invite_is_used_once_under_concurrency(
+    engine: sa.Engine, db: Session, building: Building, admin: Profile, spots: list[Spot]
+) -> None:
+    token = "concurrent-invite-token-0001"
+    db.add(
+        Invite(
+            building_id=building.id,
+            spot_ids=[spot(spots, "12").id],
+            kind=InviteKind.REPLACE,
+            token_hash=hash_token(token),
+            expires_at=datetime.now(UTC) + timedelta(days=1),
+            invited_by=admin.user_id,
+        )
+    )
+    db.commit()
+    people = [make_profile(db, f"racer{i}@example.org") for i in range(4)]
+    barrier = threading.Barrier(len(people))
+    results: list[str] = []
+
+    def accept(profile_id: object) -> None:
+        with Session(engine, expire_on_commit=False) as session:
+            profile = session.get_one(Profile, profile_id)
+            barrier.wait()
+            try:
+                accept_invite(session, profile, token, Contact(**CONTACT))
+                session.commit()
+                results.append("ok")
+            except ApiError as error:
+                session.rollback()
+                results.append(error.code)
+
+    threads = [threading.Thread(target=accept, args=(p.user_id,)) for p in people]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=30)
+    assert sorted(results) == ["INVITE_INVALID"] * 3 + ["ok"]
+    assert len(held(db, spots, "12")) == 1

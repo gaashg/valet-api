@@ -50,6 +50,9 @@ class Kind:
     urgent: bool = False  # push "Urgency: high": wakes a sleeping phone at once
     quiet: bool = False  # no sound or vibration (design 10.2, "your spot was booked")
     email: str | None = None  # also sent by email, with this template
+    # Sent by email, with this template, only when no device channel got it: for people
+    # without push or Telegram, and for those who can't open the app anymore.
+    email_fallback: str | None = None
     actions: tuple[tuple[str, str], ...] = ()  # (key, url): buttons, when the content fits
 
 
@@ -75,6 +78,10 @@ KINDS: dict[str, Kind] = {
     "request_spot_found": Kind(url=_REQUEST),
     "guest_parked": Kind(url=_GUEST),
     "guest_vacated": Kind(url=_GUEST),
+    # Tenant change and messages from the building admin (design 7.3, 7.2 item 7, 10.2).
+    "tenant_change_cancelled": Kind(url="/search", actions=(("search", "/search"),)),
+    "member_left": Kind(url="/", email_fallback="member_left"),
+    "building_message": Kind(url="/notifications", email_fallback="building_message"),
 }
 
 # Content keys that hold a moment, shown as a time ("18:30").

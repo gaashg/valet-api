@@ -20,7 +20,7 @@ from app.config import get_settings
 from app.errors import ApiError
 from app.models import Building, Invite, Profile, Role, Spot
 from app.models.enums import InviteKind, MemberRole, MemberStatus
-from app.services import audit, notifications
+from app.services import audit, departure, notifications
 from app.services.spots import assign, building_spots, residents_of, spots_held_by, unassign
 
 INVITE_DAYS = 7
@@ -58,9 +58,9 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
-def _set_status(role: Role, status: MemberStatus) -> None:
+def _set_status(role: Role, status: MemberStatus, now: datetime | None = None) -> None:
     role.status = status
-    role.status_changed_at = _now()
+    role.status_changed_at = now or _now()
 
 
 def _lock_role(db: Session, building_id: uuid.UUID, user_id: uuid.UUID) -> Role | None:
@@ -196,14 +196,15 @@ def invite_spots(spots: Iterable[Spot], invite: Invite) -> list[Spot]:
 
 
 def accept_invite(
-    db: Session, profile: Profile, token: str, contact: Contact
+    db: Session, profile: Profile, token: str, contact: Contact, now: datetime | None = None
 ) -> tuple[Role, Building]:
     """The invited resident is active at once (design 7.3, item 5).
 
     With a "replace" invite, everyone else assigned to the invite's spots leaves the
-    building. Cancelling their future bookings, guest links and the spots' future
-    availability is part of cycle 12, together with the notifications.
+    building, with everything that follows (``app.services.departure``). The spots then
+    have no windows, rules or future bookings left, and pass to the new resident.
     """
+    now = now or _now()
     invite = find_open_invite(db, token, for_update=True)
     building = db.get_one(Building, invite.building_id)
     spots = building_spots(db, building.id, for_update=True)
@@ -219,7 +220,9 @@ def accept_invite(
             replaced |= residents_of(spot)
         replaced.discard(profile.user_id)
         for user_id in sorted(replaced):
-            _leave(db, building.id, spots, user_id, actor_id=profile.user_id, reason="replaced")
+            _leave(
+                db, building, spots, user_id, actor_id=profile.user_id, reason="replaced", now=now
+            )
 
     if role is None:
         role = Role(user_id=profile.user_id, building_id=building.id, role=MemberRole.RESIDENT)
@@ -227,11 +230,11 @@ def accept_invite(
     elif role.status == MemberStatus.LEFT:
         role.role = MemberRole.RESIDENT
     if role.status != MemberStatus.ACTIVE:
-        _set_status(role, MemberStatus.ACTIVE)
+        _set_status(role, MemberStatus.ACTIVE, now)
     set_contact(profile, contact)
     for spot in chosen:
         assign(spot, profile.user_id)
-    invite.used_at = _now()
+    invite.used_at = now
     invite.used_by = profile.user_id
     audit.record(
         db,
@@ -269,27 +272,38 @@ ALLOWED_FROM: dict[MemberAction, set[MemberStatus]] = {
 
 def _leave(
     db: Session,
-    building_id: uuid.UUID,
+    building: Building,
     spots: list[Spot],
     user_id: uuid.UUID,
     *,
     actor_id: uuid.UUID,
     reason: str,
+    now: datetime,
 ) -> None:
-    role = _lock_role(db, building_id, user_id)
-    for spot in spots_held_by(spots, user_id):
+    """Disconnect a resident at once (design 7.3 items 7-8). ``spots``: the building's
+    spots, locked."""
+    role = _lock_role(db, building.id, user_id)
+    held = spots_held_by(spots, user_id)
+    for spot in held:
         unassign(spot, user_id)
     if role is None or role.status == MemberStatus.LEFT:
         return
-    _set_status(role, MemberStatus.LEFT)
+    _set_status(role, MemberStatus.LEFT, now)
+    result = departure.depart(db, building, user_id, held, actor_id=actor_id, now=now)
     audit.record(
         db,
         action="member.left",
         entity="role",
         entity_id=user_id,
-        building_id=building_id,
+        building_id=building.id,
         actor_id=actor_id,
-        change={"reason": reason},
+        change={
+            "reason": reason,
+            "bookings": result.bookings,
+            "links": result.links,
+            "requests": result.requests,
+            "spots": result.spots,
+        },
     )
 
 
@@ -299,9 +313,12 @@ def change_status(
     admin_id: uuid.UUID,
     user_id: uuid.UUID,
     act: MemberAction,
+    now: datetime | None = None,
 ) -> None:
     """A building admin acts on a resident. Another admin is replaced only by the system
-    admin (design 3.1). An approved resident is told, in the app and by email."""
+    admin (design 3.1). An approved resident is told, in the app and by email. One who
+    left is told on their own channel (design 7.3 item 8)."""
+    now = now or _now()
     if user_id == admin_id:
         raise ApiError(400, "CANNOT_CHANGE_SELF")
     spots = building_spots(db, building_id, for_update=True)
@@ -314,7 +331,8 @@ def change_status(
         raise ApiError(409, "INVALID_STATUS_CHANGE")
 
     if act == MemberAction.LEFT:
-        _leave(db, building_id, spots, user_id, actor_id=admin_id, reason="admin")
+        building = db.get_one(Building, building_id)
+        _leave(db, building, spots, user_id, actor_id=admin_id, reason="admin", now=now)
         return
     if act == MemberAction.REJECT:
         for spot in spots_held_by(spots, user_id):
@@ -325,12 +343,12 @@ def change_status(
     else:
         new = MemberStatus.ACTIVE if act == MemberAction.APPROVE else MemberStatus.SUSPENDED
         was_pending = role.status == MemberStatus.PENDING
-        _set_status(role, new)
+        _set_status(role, new, now)
         if was_pending and new == MemberStatus.ACTIVE:  # not when a suspension ends
             building = db.get_one(Building, building_id)
             content = {"building": building.name}
             notifications.notify(
-                db, user_id, "member_approved", content, building_id=building_id, now=_now()
+                db, user_id, "member_approved", content, building_id=building_id, now=now
             )
     audit.record(
         db,

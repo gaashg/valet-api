@@ -1,0 +1,8 @@
+# parking-api
+
+Server for שכנייה, an internal parking-sharing system for one residential building.
+
+FastAPI on Vercel, PostgreSQL and Auth on Supabase. All business logic lives here, in Python.
+The browser talks only to this server.
+
+See `CLAUDE.md` for commands and conventions. The design is in `../docs/design.md`.

@@ -80,7 +80,7 @@ def change_member(
     user_id: uuid.UUID, action: MemberAction, admin: BuildingAdmin, db: DbSession, now: Now
 ) -> None:
     """Approve, suspend, mark as left, or reject a pending request."""
-    members.change_status(db, admin.building.id, admin.user_id, user_id, action)
+    members.change_status(db, admin.building.id, admin.user_id, user_id, action, now)
     db.commit()
     notifications.send_pending(db, now)
 

@@ -1,0 +1,105 @@
+# parking-api
+
+The server for שכנייה. The project-wide rules are in `../CLAUDE.md`, and the design is in `../docs/design.md`. Progress is tracked in `../PROGRESS.md`. This file covers only this repo.
+
+## Commands
+
+All commands run from this folder, through uv.
+
+| What | Command |
+| --- | --- |
+| Install or sync dependencies | `uv sync` |
+| Run all tests | `uv run pytest` |
+| Run tests without a database | `uv run pytest -m "not db"` |
+| Lint | `uv run ruff check .` |
+| Format | `uv run ruff format .` |
+| Run the server locally | `uv run uvicorn app.main:app --reload` (API at `/api`, docs at `/api/docs`) |
+| Start or stop the local dev database | `uv run python -m devtools.portable_pg start` (or `stop`, `status`, `url`) |
+| New migration | `uv run alembic revision --autogenerate -m "<what>"`, then review it by hand |
+| Apply migrations | `uv run alembic upgrade head` (uses `DATABASE_URL`) |
+
+- Ask before adding any dependency: every download needs approval.
+- Never run a migration against production without asking.
+
+## Layout
+
+```
+app/
+  main.py          FastAPI app; every route is under /api
+  config.py        settings from env (.env locally); secrets have no defaults
+  cli.py           setup commands (create-building, add-spots, grant-system-admin,
+                   gen-vapid-keys, telegram-set-webhook, ...)
+  strings.py       every Hebrew UI string: errors, emails, notifications, bot replies
+  storage.py       Supabase Storage client for floor plans (private bucket, signed links)
+  errors.py        the error model: ApiError(status, code) -> {"code", "message"}
+  ratelimit.py     in-memory limits per address for the public guest routes
+  api/             routers, one file per area; internal.py is for other services only
+                   (the auth email hook, the tick, keepalive, the Telegram webhook)
+  auth/            token check (tokens), the permission layer (access), the Supabase
+                   Auth client (gotrue), webhook signatures (webhooks)
+  services/        business logic the routers call (accounts, members, spots, maps,
+                   settings, availability and search, bookings, notifications, audit;
+                   ending: reminders and overstay in the tick; occupied: "my spot is
+                   taken" reports; parking_requests: asking the building for spots;
+                   guests: guest links, "חניתי כאן" and "פיניתי" without an account)
+  notify/          channel senders: Web Push by hand (RFC 8291/8292), the Telegram
+                   bot, get_channels(); messages.py renders a notification's text
+  timeslots.py     the clock (get_now, which tests replace), 10-minute slots, interval
+                   math and local days
+  mail/            email templates and the Gmail SMTP sender
+  db/              engine and session, Base and naming convention, encrypted column types
+  models/          the 14 tables, and enums
+  security/        field encryption (AES-GCM), keyrings, email hash
+migrations/        Alembic; versions/NNNN_<slug>.py
+ops/               SQL the admin runs once in Supabase (tick-schedule.sql: pg_cron)
+vercel.json        the daily keepalive cron
+devtools/          local-only helpers (portable PostgreSQL)
+tests/             unit tests; tests/db/ needs PostgreSQL (marker: db)
+  auth_helpers.py  signs test access tokens: bearer(user_id, aal="aal2")
+  fake_gotrue.py   an in-memory Supabase Auth, through httpx.MockTransport
+  fake_mail.py     a mailer that keeps emails in memory
+  fake_channels.py a push service, a browser that decrypts pushes, and a Telegram API;
+                   tests/db/conftest.py puts them in place for every DB test
+  fake_storage.py  an in-memory Supabase Storage, through httpx.MockTransport
+  images.py        tiny PNG, JPEG and WebP headers for the plan image check
+  db/notify_helpers.py  people, booking and tick helpers shared by the notification,
+                   ending and occupied tests
+```
+
+Setup commands, against `DATABASE_URL`: `uv run python -m app.cli --help`. Create the floor-plan bucket once per Supabase project: `uv run python -m app.cli create-storage-bucket`.
+
+Notifications:
+
+- `notify()` writes the row in the action's transaction. The route calls `send_pending(db, now)` after its commit. The tick sends what that missed, and retries.
+- Never send from inside a transaction, and never let sending fail a request.
+- A channel without its settings is off (`get_channels()`). Tests always use `tests/fake_channels.py`.
+
+CI for this app is `../.github/workflows/api.yml`. It runs only when `parking-api/` changes.
+
+## Conventions
+
+- **Database rules.** The only rule in the database is `bookings_no_overlap`. There are no CHECK constraints, no native enums, no triggers and no SQL functions. Statuses are plain text, and Python validates them.
+- **RLS.** Every new table gets `ENABLE ROW LEVEL SECURITY`, with no policies, in its migration. `tests/db/test_schema.py` fails otherwise.
+- **Migrations.**
+  - Keep them backward compatible with the code that is live. Expand first, and contract in a later release.
+  - Don't import from `app/`.
+  - Write encrypted columns as `sa.LargeBinary()`, and statuses as `sa.String(32)`.
+  - Review autogenerate output by hand. It renders `app.db.types` and `sa.Enum`, and it drops `use_alter` foreign keys.
+- **Encrypted fields.** Anything that identifies a person, or links a person to a spot, uses `EncryptedText` or `EncryptedJSON`:
+  - The context is `"<table>.<field>"`.
+  - The column name ends in `_enc`.
+  - A context never changes once data exists, because existing values would no longer decrypt.
+- **Times.** Times are `tstzrange` in UTC, half-open `[start, end)`, and rounded to 10 minutes. They are shown in `Asia/Jerusalem`. Read "now" through the `Now` dependency (`app/timeslots.py`), never `datetime.now()`, so tests can move the clock (the `clock` fixture in `tests/db/conftest.py`).
+- **Permissions.** Every route takes the weakest dependency from `app/auth/access.py` that fits: `CurrentCaller`, `ActiveMember`, `BuildingAdmin` or `SystemAdmin`. Status and role come from the database on every request.
+- **Supabase Auth.** Only `app/auth/gotrue.py` talks to it. Supabase sees only the email alias, never the real email. Routes that start from an email answer the same whether the account exists or not.
+- **Logging.** Never log personal data, decrypted values, tokens or keys. Error messages from `app.security` never include them.
+- **Tests.** Every rule that prevents a double booking or a data leak gets a test (design 14.2). Database behavior is tested against real PostgreSQL, never SQLite.
+- **Language.** Code, comments and commits are in English. UI strings are in Hebrew, in one strings file.
+
+## Database for tests
+
+`tests/db/conftest.py` chooses the database in this order:
+
+1. `TEST_DATABASE_URL`, used in CI. The database name must contain "test".
+2. Portable PostgreSQL 17 binaries in `../.tools/pgsql/bin`, or `PG_BIN_DIR`. A throwaway server starts in a temp folder.
+3. Neither: DB tests are skipped.

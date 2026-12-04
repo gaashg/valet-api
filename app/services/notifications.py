@@ -250,7 +250,11 @@ def _email(
     db: Session, profile: Profile, row: Notification, message: Message, template: str
 ) -> str:
     building = db.get(Building, row.building_id) if row.building_id else None
-    values = {"building": building.name if building else "", "link": _absolute(message.url)}
+    values = {
+        "building": building.name if building else "",
+        "link": _absolute(message.url),
+        "text": message.body,
+    }
     try:
         channel_config.get_channels().mailer.send(profile.email, render_email(template, **values))
     except Exception as error:
@@ -285,8 +289,15 @@ def deliver(db: Session, row: Notification, now: datetime, *, every_channel: boo
                 break
         else:
             retry = any(record.get(channel) == "failed" for channel in DEVICE_CHANNELS)
-    if message.kind.email and record.get("email") != "sent":
-        record["email"] = _email(db, profile, row, message, message.kind.email)
+    template = message.kind.email
+    device_sent = any(record.get(channel) == "sent" for channel in DEVICE_CHANNELS)
+    fallback = message.kind.email_fallback
+    last_try = record.get("tries", 0) + 1 >= MAX_TRIES
+    # A device that failed for now gets another try first, but not past the last one.
+    if template is None and fallback and not device_sent and (not retry or last_try):
+        template = fallback
+    if template and record.get("email") != "sent":
+        record["email"] = _email(db, profile, row, message, template)
         retry = retry or record["email"] == "failed"
     record["tries"] = record.get("tries", 0) + 1
     record["state"] = "retry" if retry and record["tries"] < MAX_TRIES else "done"
@@ -310,9 +321,15 @@ def _due(now: datetime) -> sa.ColumnElement[bool]:
     return sa.or_(Notification.deliver_after.is_(None), Notification.deliver_after <= now)
 
 
-def send_pending(db: Session, now: datetime) -> None:
-    """Send what this request's committed transaction created. Never raises."""
+def send_pending(db: Session, now: datetime, limit: int | None = None) -> None:
+    """Send what this request's committed transaction created. Never raises.
+
+    With ``limit``, only the first ones go now, and the tick sends the rest: a message to
+    the whole building shouldn't hold the request for a minute.
+    """
     ids = db.info.pop(OUTBOX, [])
+    if limit is not None:
+        ids = ids[:limit]
     if not ids:
         return
     try:

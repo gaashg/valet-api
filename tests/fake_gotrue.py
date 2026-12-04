@@ -1,0 +1,240 @@
+"""An in-memory Supabase Auth, behind httpx.MockTransport.
+
+It knows only the endpoints app.auth.gotrue calls, answers in Supabase's shapes, and
+records every request so tests can check what was sent (and what never was).
+"""
+
+import json
+import secrets
+import time
+import uuid
+from dataclasses import dataclass, field
+from typing import Any
+
+import httpx
+import jwt
+
+from app.auth.gotrue import GoTrueClient
+from app.config import get_settings
+from tests.auth_helpers import make_token
+
+SECRET_KEY = "sb_secret_test"  # matches tests/conftest.py
+TOTP_CODE = "123456"
+
+
+@dataclass
+class FakeUser:
+    id: str
+    email: str
+    password: str | None
+    confirmed: bool = False
+    factors: list[dict[str, str]] = field(default_factory=list)
+
+
+@dataclass
+class SentEmail:
+    """What Supabase would hand to the Send Email hook."""
+
+    type: str
+    user_id: str
+    token_hash: str
+    code: str
+
+
+@dataclass
+class Call:
+    method: str
+    path: str
+    params: dict[str, str]
+    headers: httpx.Headers
+    body: dict[str, Any]
+
+
+class FakeGoTrue:
+    def __init__(self) -> None:
+        self.users: dict[str, FakeUser] = {}
+        self.calls: list[Call] = []
+        self.emails: list[SentEmail] = []
+        self.refresh_tokens: dict[str, str] = {}
+        # Path -> (status, body): the next call to that path fails this way.
+        self.fail: dict[str, tuple[int, dict[str, Any]]] = {}
+        self.down = False
+        base_url = get_settings().supabase_auth_url or ""
+        self.prefix = httpx.URL(base_url).path
+        self.client = GoTrueClient(
+            base_url, SECRET_KEY, transport=httpx.MockTransport(self._handle)
+        )
+
+    # --- test helpers ------------------------------------------------------------------
+
+    def user_by_email(self, alias: str) -> FakeUser | None:
+        return next((u for u in self.users.values() if u.email == alias), None)
+
+    def last_email(self) -> SentEmail:
+        return self.emails[-1]
+
+    def paths(self) -> list[str]:
+        return [c.path for c in self.calls]
+
+    # --- transport ---------------------------------------------------------------------
+
+    def _handle(self, request: httpx.Request) -> httpx.Response:
+        path = request.url.path.removeprefix(self.prefix)
+        body = json.loads(request.content) if request.content else {}
+        self.calls.append(
+            Call(request.method, path, dict(request.url.params), request.headers, body)
+        )
+        if self.down:
+            raise httpx.ConnectTimeout("down", request=request)
+        if path in self.fail:
+            status, error = self.fail.pop(path)
+            return httpx.Response(status, json=error)
+        if path.startswith("/admin/users/"):
+            route = (request.method, "/admin/users/{id}")
+        elif path.startswith("/factors/"):
+            route = (request.method, "/factors/{id}/{action}")
+        else:
+            route = (request.method, path)
+        handler = {
+            ("POST", "/admin/users"): self._admin_create,
+            ("DELETE", "/admin/users/{id}"): self._admin_delete,
+            ("POST", "/resend"): self._resend,
+            ("POST", "/otp"): self._otp,
+            ("POST", "/recover"): self._recover,
+            ("POST", "/token"): self._token,
+            ("POST", "/verify"): self._verify,
+            ("PUT", "/user"): self._update_user,
+            ("GET", "/user"): self._get_user,
+            ("POST", "/logout"): lambda *_: httpx.Response(204),
+            ("POST", "/factors"): self._enroll,
+            ("POST", "/factors/{id}/{action}"): self._factor_action,
+        }.get(route)
+        if handler is None:
+            return httpx.Response(404, json={"error_code": "not_found"})
+        return handler(request, path, body)
+
+    def _error(self, status: int, code: str) -> httpx.Response:
+        return httpx.Response(status, json={"code": status, "error_code": code, "msg": code})
+
+    def _need_secret(self, request: httpx.Request) -> None:
+        assert request.headers["apikey"] == SECRET_KEY
+        assert "authorization" not in request.headers, "secret key must not go in Bearer"
+
+    def _caller(self, request: httpx.Request) -> FakeUser:
+        token = request.headers["authorization"].removeprefix("Bearer ")
+        claims = jwt.decode(token, options={"verify_signature": False})
+        return self.users[claims["sub"]]
+
+    def _session(self, user: FakeUser, aal: str = "aal1") -> httpx.Response:
+        refresh = secrets.token_urlsafe(16)
+        self.refresh_tokens[refresh] = user.id
+        return httpx.Response(
+            200,
+            json={
+                "access_token": make_token(uuid.UUID(user.id), aal=aal),
+                "refresh_token": refresh,
+                "token_type": "bearer",
+                "expires_in": 3600,
+                "expires_at": int(time.time()) + 3600,
+                "user": {"id": user.id, "email": user.email, "factors": user.factors},
+            },
+        )
+
+    def _send(self, kind: str, user: FakeUser) -> None:
+        self.emails.append(
+            SentEmail(kind, user.id, secrets.token_hex(28), f"{secrets.randbelow(10**6):06d}")
+        )
+
+    # --- endpoints ---------------------------------------------------------------------
+
+    def _admin_create(self, request: httpx.Request, _path: str, body: dict[str, Any]):
+        self._need_secret(request)
+        if self.user_by_email(body["email"]):
+            return self._error(422, "email_exists")
+        user = FakeUser(body["id"], body["email"], body.get("password"), body["email_confirm"])
+        self.users[user.id] = user
+        return httpx.Response(200, json={"id": user.id, "email": user.email})
+
+    def _admin_delete(self, request: httpx.Request, path: str, _body: dict[str, Any]):
+        self._need_secret(request)
+        self.users.pop(path.rsplit("/", 1)[1], None)
+        return httpx.Response(200, json={})
+
+    def _resend(self, _request: httpx.Request, _path: str, body: dict[str, Any]):
+        user = self.user_by_email(body["email"])
+        if user is not None and not user.confirmed:
+            self._send("signup", user)
+        return httpx.Response(200, json={})
+
+    def _otp(self, _request: httpx.Request, _path: str, body: dict[str, Any]):
+        assert body["create_user"] is False
+        user = self.user_by_email(body["email"])
+        if user is None:
+            return self._error(422, "otp_disabled")
+        self._send("magiclink" if user.confirmed else "signup", user)
+        return httpx.Response(200, json={})
+
+    def _recover(self, _request: httpx.Request, _path: str, body: dict[str, Any]):
+        user = self.user_by_email(body["email"])
+        if user is not None:
+            self._send("recovery", user)
+        return httpx.Response(200, json={})
+
+    def _token(self, request: httpx.Request, _path: str, body: dict[str, Any]):
+        grant = request.url.params["grant_type"]
+        if grant == "refresh_token":
+            user_id = self.refresh_tokens.pop(body["refresh_token"], None)
+            if user_id is None:
+                return self._error(400, "refresh_token_not_found")
+            return self._session(self.users[user_id])
+        user = self.user_by_email(body["email"])
+        if user is None or user.password is None or user.password != body["password"]:
+            return self._error(400, "invalid_credentials")
+        if not user.confirmed:
+            return self._error(400, "email_not_confirmed")
+        return self._session(user)
+
+    def _verify(self, _request: httpx.Request, _path: str, body: dict[str, Any]):
+        if "token_hash" in body:
+            match = [e for e in self.emails if e.token_hash == body["token_hash"]]
+        else:
+            user = self.user_by_email(body["email"])
+            match = [
+                e for e in self.emails if user and e.user_id == user.id and e.code == body["token"]
+            ]
+        if not match or (match[0].type != body["type"] and body["type"] != "email"):
+            return self._error(403, "otp_expired")
+        self.emails.remove(match[0])
+        user = self.users[match[0].user_id]
+        user.confirmed = True
+        return self._session(user)
+
+    def _get_user(self, request: httpx.Request, _path: str, _body: dict[str, Any]):
+        user = self._caller(request)
+        return httpx.Response(200, json={"id": user.id, "factors": user.factors})
+
+    def _update_user(self, request: httpx.Request, _path: str, body: dict[str, Any]):
+        user = self._caller(request)
+        if body["password"] == user.password:
+            return self._error(422, "same_password")
+        user.password = body["password"]
+        return httpx.Response(200, json={"id": user.id})
+
+    def _enroll(self, request: httpx.Request, _path: str, body: dict[str, Any]):
+        user = self._caller(request)
+        assert body["factor_type"] == "totp"
+        factor = {"id": str(uuid.uuid4()), "factor_type": "totp", "status": "unverified"}
+        user.factors.append(factor)
+        totp = {"qr_code": "data:image/svg+xml;utf-8,<svg/>", "secret": "ABC", "uri": "otpauth://x"}
+        return httpx.Response(200, json={"id": factor["id"], "type": "totp", "totp": totp})
+
+    def _factor_action(self, request: httpx.Request, path: str, body: dict[str, Any]):
+        user = self._caller(request)
+        _, _, factor_id, action = path.split("/")
+        factor = next(f for f in user.factors if f["id"] == factor_id)
+        if action == "challenge":
+            return httpx.Response(200, json={"id": str(uuid.uuid4()), "type": "totp"})
+        if body["code"] != TOTP_CODE:
+            return self._error(422, "mfa_verification_failed")
+        factor["status"] = "verified"
+        return self._session(user, aal="aal2")

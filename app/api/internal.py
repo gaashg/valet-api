@@ -15,6 +15,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ValidationError
 
 from app.auth.access import DbSession
+from app.auth.gotrue import get_gotrue
 from app.auth.webhooks import InvalidSignature, WebhookVerifier, get_email_hook_verifier
 from app.config import get_settings
 from app.errors import ApiError
@@ -23,7 +24,7 @@ from app.mail.templates import render
 from app.models import Profile
 from app.models.enums import NotificationChannel
 from app.notify import channels as channel_config
-from app.services import ending, notifications, occupied, parking_requests
+from app.services import ending, notifications, occupied, parking_requests, retention
 from app.services.availability import expand_due_rules
 from app.services.bookings import start_due_bookings
 from app.strings import TELEGRAM
@@ -134,9 +135,18 @@ def require_internal_secret(
         raise ApiError(401, "UNAUTHENTICATED")
 
 
+def auth_admin() -> retention.AuthAdmin:
+    """Supabase Auth, made only when someone is to be deleted. Tests replace this."""
+    return get_gotrue
+
+
 @router.post("/tick", dependencies=[Depends(require_internal_secret)])
-def tick(db: DbSession, now: Now) -> dict[str, int]:
-    """Called every 5 minutes. Each job is safe to run twice and catches up on its own."""
+def tick(
+    db: DbSession, now: Now, auth: Annotated[retention.AuthAdmin, Depends(auth_admin)]
+) -> dict[str, int]:
+    """Called every 5 minutes. Each job is safe to run twice and catches up on its own.
+    The daily jobs run in the first tick after 02:00 in Israel."""
+    retention.heartbeat(db, now)
     return {
         "rules_expanded": expand_due_rules(db, now),
         "bookings_started": start_due_bookings(db, now),
@@ -147,6 +157,7 @@ def tick(db: DbSession, now: Now) -> dict[str, int]:
         "overstays_closed": ending.close_old_overstays(db, now),
         "reports_expired": occupied.expire_reports(db, now),
         "requests_closed": parking_requests.expire_requests(db, now),
+        "purged": retention.daily(db, now, auth),
         "notifications_sent": notifications.deliver_due(db, now),
     }
 
