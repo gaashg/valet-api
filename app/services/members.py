@@ -155,9 +155,7 @@ def invite_link(token: str) -> str:
     return f"{get_settings().app_base_url.rstrip('/')}/invite#{token}"
 
 
-def _refuse_replacing_admins(
-    db: Session, building_id: uuid.UUID, holders: set[uuid.UUID]
-) -> None:
+def _refuse_replacing_admins(db: Session, building_id: uuid.UUID, holders: set[uuid.UUID]) -> None:
     """A replace invite removes the spots' holders. Only the system admin replaces a
     building admin (design 3.1), and nobody removes the system admin this way."""
     if not holders:
