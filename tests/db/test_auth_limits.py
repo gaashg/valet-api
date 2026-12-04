@@ -9,6 +9,9 @@
 
 """Limits on login, code and email attempts, counted in the database (design 6.2, 14.2)."""
 
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 
 import pytest
@@ -92,12 +95,61 @@ def test_an_unknown_email_is_blocked_the_same_way(client: TestClient, gotrue: Fa
     assert blocked.json()["code"] == "RATE_LIMITED"
 
 
-def test_a_success_clears_the_failures(client: TestClient, db: Session, gotrue: FakeGoTrue) -> None:
+def test_a_success_is_not_counted_and_keeps_earlier_failures(
+    client: TestClient, db: Session, gotrue: FakeGoTrue
+) -> None:
+    # A success gives back only its own hit: a resident's login must not wipe out an
+    # attacker's failures against the same email.
     account(db, gotrue)
     fail_logins(client, 9)
+    assert [login(client).status_code for _ in range(5)] == [200] * 5
+    fail_logins(client, 1)
+    assert login(client).status_code == 429
+
+
+@pytest.mark.parametrize("trouble", ["down", "busy", "unconfirmed"])
+def test_answers_that_say_nothing_about_the_password_use_no_tries(
+    client: TestClient, db: Session, gotrue: FakeGoTrue, trouble: str
+) -> None:
+    account(db, gotrue)
+    if trouble == "unconfirmed":
+        gotrue.users[next(iter(gotrue.users))].confirmed = False
+    expected = {"down": 503, "busy": 429, "unconfirmed": 403}[trouble]
+    for _ in range(12):
+        if trouble == "down":
+            gotrue.down = True
+        elif trouble == "busy":
+            gotrue.fail["/token"] = (429, {"error_code": "over_request_rate_limit"})
+        assert login(client).status_code == expected
+    gotrue.down = False
+    gotrue.users[next(iter(gotrue.users))].confirmed = True
     assert login(client).status_code == 200
-    fail_logins(client, 9)
-    assert login(client).status_code == 200
+    assert db.scalar(sa.select(sa.func.count()).select_from(RateHit)) == 0
+
+
+def test_parallel_wrong_passwords_reach_supabase_only_up_to_the_limit(
+    app: FastAPI, db: Session, gotrue: FakeGoTrue, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each attempt is counted before the slow call, so 30 at once can't all pass the check."""
+    account(db, gotrue)
+    real_token = gotrue._token
+
+    def slow_token(*args: object):
+        time.sleep(0.3)
+        return real_token(*args)
+
+    monkeypatch.setattr(gotrue, "_token", slow_token)
+    start = threading.Barrier(30)
+
+    def attempt(_: int) -> int:
+        client = TestClient(app)
+        start.wait()
+        return login(client, EMAIL, WRONG).status_code
+
+    with ThreadPoolExecutor(max_workers=30) as pool:
+        answers = list(pool.map(attempt, range(30)))
+    assert sorted(answers) == [401] * 10 + [429] * 20
+    assert gotrue.paths().count("/token") == attempts.LOGIN_EMAIL.limit
 
 
 def test_one_email_blocked_leaves_others_alone(
@@ -210,7 +262,7 @@ def test_no_email_or_address_is_stored(client: TestClient, db: Session, gotrue: 
 
 def test_the_daily_purge_drops_hits_older_than_a_day(db: Session, clock: Clock) -> None:
     hits = [(attempts.LOGIN_EMAIL, attempts.email_key(EMAIL))]
-    attempts.record(db, hits, clock.now - timedelta(days=1, minutes=1))
-    attempts.record(db, hits, clock.now - timedelta(hours=23))
+    attempts.take(db, hits, clock.now - timedelta(days=1, minutes=1))
+    attempts.take(db, hits, clock.now - timedelta(hours=23))
     retention.purge(db, clock.now)
     assert db.scalar(sa.select(sa.func.count()).select_from(RateHit)) == 1

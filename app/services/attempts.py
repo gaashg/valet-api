@@ -20,9 +20,17 @@ server, so its limits can't tell one person from another. These limits do:
 Counts live in ``rate_hits``, so they hold across server instances. Keys are keyed
 hashes (``EmailHasher.rate_key``): no email or address is stored. The daily retention
 job deletes hits older than a day.
+
+An attempt is counted before it runs (``take``), so parallel requests can't all pass the
+check before any of them is counted. Only a wrong guess keeps its hit (``counted``): a
+success, or an answer that says nothing about the password or code, gives it back.
 """
 
+import hashlib
+import logging
 import math
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -33,6 +41,8 @@ from app.errors import ApiError
 from app.models import RateHit
 from app.security.runtime import get_email_hasher
 from app.services.accounts import clean_email
+
+log = logging.getLogger(__name__)
 
 KEEP = timedelta(days=1)  # longer than any window below
 
@@ -84,22 +94,76 @@ def retry_after(db: Session, limit: Limit, value: str, now: datetime) -> int | N
     return max(1, math.ceil((oldest_counted + limit.window - now).total_seconds()))
 
 
-def check(db: Session, checks: list[tuple[Limit, str]], now: datetime) -> None:
-    """Raise 429 RATE_LIMITED if any of the limits is reached."""
-    waits = [w for limit, value in checks if (w := retry_after(db, limit, value, now)) is not None]
+def _lock_id(bucket: str, key: bytes) -> int:
+    """A 64-bit advisory lock id for one counter. A collision only serializes two keys."""
+    digest = hashlib.blake2b(bucket.encode() + b"\0" + key, digest_size=8).digest()
+    return int.from_bytes(digest, "big", signed=True)
+
+
+def take(db: Session, hits: list[tuple[Limit, str]], now: datetime) -> list[int]:
+    """Count one attempt against each limit, before the attempt runs, and commit.
+
+    Raises 429 RATE_LIMITED, counting nothing, if any of the limits is reached. Each
+    counter is locked first (a transaction-scoped advisory lock, in a fixed order), so
+    parallel requests check one at a time and each sees the hits before it. Returns the
+    new hits' ids, for ``give_back``.
+    """
+    if not hits:
+        return []
+    keyed = [(limit, _key(value)) for limit, value in hits]
+    for lock_id in sorted({_lock_id(limit.bucket, key) for limit, key in keyed}):
+        db.execute(sa.select(sa.func.pg_advisory_xact_lock(lock_id)))
+    waits = [w for limit, value in hits if (w := retry_after(db, limit, value, now)) is not None]
     if waits:
+        db.rollback()  # releases the locks
         raise ApiError(429, "RATE_LIMITED", headers={"Retry-After": str(max(waits))})
-
-
-def record(db: Session, hits: list[tuple[Limit, str]], now: datetime) -> None:
-    """Count one attempt against each limit, and commit, so a failing request keeps it."""
-    db.add_all(RateHit(bucket=limit.bucket, key=_key(value), at=now) for limit, value in hits)
+    rows = [RateHit(bucket=limit.bucket, key=key, at=now) for limit, key in keyed]
+    db.add_all(rows)
+    db.flush()
+    ids = [row.id for row in rows]
     db.commit()
+    return ids
 
 
-def clear(db: Session, limit: Limit, value: str) -> None:
-    """Forget the failures after a success (the caller commits)."""
-    db.execute(sa.delete(RateHit).where(RateHit.bucket == limit.bucket, RateHit.key == _key(value)))
+def give_back(db: Session, ids: list[int]) -> None:
+    """Uncount this request's own hits, and only them. The caller commits."""
+    if ids:
+        db.execute(sa.delete(RateHit).where(RateHit.id.in_(ids)))
+
+
+@contextmanager
+def counted(
+    db: Session, hits: list[tuple[Limit, str]], now: datetime, wrong: str
+) -> Iterator[None]:
+    """Run an attempt that counts against the limits only if it is a wrong guess.
+
+    The hits are taken before the attempt. The attempt raises ``ApiError`` with the code
+    ``wrong`` for a wrong guess, which keeps them. Any other end gives them back: on
+    success inside the caller's transaction (the caller commits), and on any other error
+    at once. An auth service that is down or busy must not use up a person's tries.
+    """
+    ids = take(db, hits, now)
+    try:
+        yield
+    except ApiError as error:
+        db.rollback()  # the hits are committed; don't hold a transaction into the answer
+        if error.code != wrong:
+            _give_back_now(db, ids)
+        raise
+    except Exception:
+        db.rollback()
+        _give_back_now(db, ids)
+        raise
+    give_back(db, ids)
+
+
+def _give_back_now(db: Session, ids: list[int]) -> None:
+    try:
+        give_back(db, ids)
+        db.commit()
+    except Exception as error:  # the original error matters more; the hits age out
+        db.rollback()
+        log.warning("could not give back an attempt (%s)", type(error).__name__)
 
 
 def purge(db: Session, now: datetime) -> int:

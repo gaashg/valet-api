@@ -199,8 +199,17 @@ def _count_email(db: DbSession, request: Request, email: str, now: Now) -> None:
         (attempts.MAIL_EMAIL, attempts.email_key(email)),
         (attempts.MAIL_ADDRESS, _address(request)),
     ]
-    attempts.check(db, hits, now)
-    attempts.record(db, hits, now)
+    attempts.take(db, hits, now)
+
+
+def _alias_or_none(db: DbSession, email: str) -> str | None:
+    """The account's Supabase alias, or None. Ends the transaction: what follows is a slow
+    call to Supabase, and it must not hold a database connection open."""
+    cleaned = clean_email(email)
+    profile = find_profile(db, cleaned) if cleaned else None
+    alias = alias_of(profile) if profile is not None else None
+    db.rollback()
+    return alias
 
 
 def _login_hits(request: Request, email: str) -> list[tuple[attempts.Limit, str]]:
@@ -225,9 +234,8 @@ def signup(body: SignupIn, request: Request, db: DbSession, gotrue: GoTrue, now:
         _check_new_password(body.password)
     _count_email(db, request, email, now)
 
-    existing = find_profile(db, email)
-    if existing is not None:
-        _quietly("signup resend", gotrue.send_signup_email, alias_of(existing))
+    if (existing := _alias_or_none(db, email)) is not None:
+        _quietly("signup resend", gotrue.send_signup_email, existing)
         return Response(status_code=202)
 
     # Our id becomes the Supabase user id, so the Send Email hook can find the profile.
@@ -271,9 +279,8 @@ def resend_confirmation(
     """Send the signup confirmation email again."""
     email = _email(body.email)
     _count_email(db, request, email, now)
-    profile = find_profile(db, email)
-    if profile is not None:
-        _quietly("resend", gotrue.send_signup_email, alias_of(profile))
+    if (alias := _alias_or_none(db, email)) is not None:
+        _quietly("resend", gotrue.send_signup_email, alias)
     return Response(status_code=202)
 
 
@@ -284,9 +291,8 @@ def magic_link(
     """Email a login link and code. Never creates an account."""
     email = _email(body.email)
     _count_email(db, request, email, now)
-    profile = find_profile(db, email)
-    if profile is not None:
-        _quietly("magic link", gotrue.send_magic_link, alias_of(profile))
+    if (alias := _alias_or_none(db, email)) is not None:
+        _quietly("magic link", gotrue.send_magic_link, alias)
     return Response(status_code=202)
 
 
@@ -295,34 +301,29 @@ def recover(body: EmailIn, request: Request, db: DbSession, gotrue: GoTrue, now:
     """Email a password reset link and code."""
     email = _email(body.email)
     _count_email(db, request, email, now)
-    profile = find_profile(db, email)
-    if profile is not None:
-        _quietly("recover", gotrue.send_recovery_email, alias_of(profile))
+    if (alias := _alias_or_none(db, email)) is not None:
+        _quietly("recover", gotrue.send_recovery_email, alias)
     return Response(status_code=202)
 
 
 @router.post("/login", response_model=SessionOut, responses=error_responses(401, 403, 429, 503))
 def login(body: LoginIn, request: Request, db: DbSession, gotrue: GoTrue, now: Now) -> SessionOut:
-    hits = _login_hits(request, body.email)
-    attempts.check(db, hits, now)
-    email = clean_email(body.email)
-    profile = find_profile(db, email) if email else None
-    if profile is None:
-        attempts.record(db, hits, now)
-        raise ApiError(401, "INVALID_CREDENTIALS")
-    try:
-        session = gotrue.sign_in_with_password(alias_of(profile), body.password)
-    except AuthServiceError as error:
-        if error.error_code == "email_not_confirmed":
-            raise ApiError(403, "EMAIL_NOT_CONFIRMED") from None
-        if error.status_code == 429:
-            raise ApiError(429, "RATE_LIMITED") from None
-        attempts.record(db, hits, now)
-        raise ApiError(401, "INVALID_CREDENTIALS") from None
-    except AuthServiceUnavailable:
-        raise _unavailable() from None
-    attempts.clear(db, *hits[0])
-    db.commit()
+    with attempts.counted(db, _login_hits(request, body.email), now, "INVALID_CREDENTIALS"):
+        alias = _alias_or_none(db, body.email)
+        if alias is None:
+            raise ApiError(401, "INVALID_CREDENTIALS")
+        try:
+            session = gotrue.sign_in_with_password(alias, body.password)
+        except AuthServiceError as error:
+            # Neither says the password was wrong, so neither counts.
+            if error.error_code == "email_not_confirmed":
+                raise ApiError(403, "EMAIL_NOT_CONFIRMED") from None
+            if error.status_code == 429:
+                raise ApiError(429, "RATE_LIMITED") from None
+            raise ApiError(401, "INVALID_CREDENTIALS") from None
+        except AuthServiceUnavailable:
+            raise _unavailable() from None
+    db.commit()  # gives this login's hits back
     return SessionOut.of(session)
 
 
@@ -345,29 +346,29 @@ def verify(
     A typed code is short, so wrong codes count with wrong passwords. A link's token is
     long and random; the per-address limit on every route is enough there.
     """
-    hits = [] if isinstance(body, VerifyLinkIn) else _login_hits(request, body.email)
-    attempts.check(db, hits, now)
-    try:
-        if isinstance(body, VerifyLinkIn):
-            session = gotrue.verify_link(body.type, body.token_hash)
-        else:
-            email = clean_email(body.email)
-            profile = find_profile(db, email) if email else None
-            if profile is None:
-                attempts.record(db, hits, now)
+    if isinstance(body, VerifyLinkIn):
+        session = _verifying(gotrue.verify_link, body.type, body.token_hash)
+    else:
+        with attempts.counted(db, _login_hits(request, body.email), now, "INVALID_LINK"):
+            alias = _alias_or_none(db, body.email)
+            if alias is None:
                 raise ApiError(400, "INVALID_LINK")
-            session = gotrue.verify_code(body.type, alias_of(profile), body.code)
+            session = _verifying(gotrue.verify_code, body.type, alias, body.code)
+    if body.type == "recovery" and (profile := db.get(Profile, session.user_id)) is not None:
+        profile.password_reset_until = now + RESET_WINDOW
+    db.commit()
+    return SessionOut.of(session)
+
+
+def _verifying(call: Callable[..., AuthSession], *args: str) -> AuthSession:
+    try:
+        return call(*args)
     except AuthServiceError as error:
         if error.status_code == 429:
             raise ApiError(429, "RATE_LIMITED") from None
-        attempts.record(db, hits, now)
         raise ApiError(400, "INVALID_LINK") from None
     except AuthServiceUnavailable:
         raise _unavailable() from None
-    if body.type == "recovery" and (profile := db.get(Profile, session.user_id)) is not None:
-        profile.password_reset_until = now + RESET_WINDOW
-        db.commit()
-    return SessionOut.of(session)
 
 
 @router.post("/password", status_code=204, responses=error_responses(401, 403, 422, 503))
@@ -432,16 +433,14 @@ def mfa_verify(
 ) -> SessionOut:
     """Check a code from the authenticator app. Returns a new session at aal2."""
     hits = [(attempts.MFA_USER, f"user:{principal.user_id}")]
-    attempts.check(db, hits, now)
-    try:
-        session = gotrue.verify_totp(principal.access_token, body.factor_id, body.code)
-    except AuthServiceError as error:
-        if error.status_code == 429:
-            raise ApiError(429, "RATE_LIMITED") from None
-        attempts.record(db, hits, now)
-        raise ApiError(400, "MFA_INVALID_CODE") from None
-    except AuthServiceUnavailable:
-        raise _unavailable() from None
-    attempts.clear(db, *hits[0])
-    db.commit()
+    with attempts.counted(db, hits, now, "MFA_INVALID_CODE"):
+        try:
+            session = gotrue.verify_totp(principal.access_token, body.factor_id, body.code)
+        except AuthServiceError as error:
+            if error.status_code == 429:
+                raise ApiError(429, "RATE_LIMITED") from None
+            raise ApiError(400, "MFA_INVALID_CODE") from None
+        except AuthServiceUnavailable:
+            raise _unavailable() from None
+    db.commit()  # gives this attempt's hit back
     return SessionOut.of(session)

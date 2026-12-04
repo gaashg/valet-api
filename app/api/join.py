@@ -9,8 +9,7 @@
 
 """Joining a building: with the building code (pending), or with an invite (active)."""
 
-from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager
 from datetime import datetime
 
 from fastapi import APIRouter
@@ -56,18 +55,13 @@ class AcceptInviteIn(Contact):
     token: str = InviteToken
 
 
-@contextmanager
-def _counting_wrong_codes(db: Session, caller: Caller, now: datetime) -> Iterator[None]:
-    """Refuse once a person has tried too many wrong codes, and count each wrong one."""
+def _counting_wrong_codes(
+    db: Session, caller: Caller, now: datetime
+) -> AbstractContextManager[None]:
+    """Refuse once a person has tried too many wrong codes, and count each wrong one.
+    On success the caller commits, which gives the attempt back."""
     hits = [(attempts.JOIN_USER, f"user:{caller.user_id}")]
-    attempts.check(db, hits, now)
-    try:
-        yield
-    except ApiError as error:
-        if error.code == "INVALID_JOIN_CODE":
-            db.rollback()
-            attempts.record(db, hits, now)
-        raise
+    return attempts.counted(db, hits, now, "INVALID_JOIN_CODE")
 
 
 @router.post(
@@ -80,7 +74,9 @@ def check_join_code(
     with _counting_wrong_codes(db, caller, now):
         building = members.find_building(db, body.join_code)
     active = [spot for spot in building_spots(db, building.id) if spot.is_active]
-    return BuildingPreviewOut(building_name=building.name, spots=spot_numbers(active))
+    out = BuildingPreviewOut(building_name=building.name, spots=spot_numbers(active))
+    db.commit()
+    return out
 
 
 @router.post(
