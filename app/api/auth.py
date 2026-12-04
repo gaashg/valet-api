@@ -20,6 +20,7 @@ who lives in the building.
 import logging
 import uuid
 from collections.abc import Callable
+from datetime import timedelta
 from typing import Annotated, Literal
 
 import jwt
@@ -27,7 +28,7 @@ from fastapi import APIRouter, Depends, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 
-from app.auth.access import CurrentPrincipal, DbSession
+from app.auth.access import CurrentCaller, CurrentPrincipal, DbSession
 from app.auth.gotrue import (
     AuthServiceError,
     AuthServiceUnavailable,
@@ -51,6 +52,7 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 GoTrue = Annotated[GoTrueClient, Depends(get_gotrue)]
 
 MIN_PASSWORD_LENGTH = 10  # design 6.2: no composition rules
+RESET_WINDOW = timedelta(minutes=30)  # from a verified reset link to the new password
 MAX_PASSWORD_BYTES = 72  # Supabase Auth hashes with bcrypt, which reads 72 bytes
 
 Email = Annotated[str, Field(max_length=MAX_EMAIL_LENGTH)]
@@ -362,15 +364,28 @@ def verify(
         raise ApiError(400, "INVALID_LINK") from None
     except AuthServiceUnavailable:
         raise _unavailable() from None
+    if body.type == "recovery" and (profile := db.get(Profile, session.user_id)) is not None:
+        profile.password_reset_until = now + RESET_WINDOW
+        db.commit()
     return SessionOut.of(session)
 
 
-@router.post("/password", status_code=204, responses=error_responses(401, 422, 503))
-def change_password(body: PasswordIn, principal: CurrentPrincipal, gotrue: GoTrue) -> None:
-    """Set a new password. After a reset link, this is the "choose a new password" step."""
+@router.post("/password", status_code=204, responses=error_responses(401, 403, 422, 503))
+def change_password(
+    body: PasswordIn, caller: CurrentCaller, db: DbSession, gotrue: GoTrue, now: Now
+) -> None:
+    """Set a new password: the "choose a new password" step after a reset link.
+
+    A session alone isn't enough (ASVS 6.2.3): someone holding a stolen token could lock
+    the owner out. Verifying a reset link proves the email, and opens RESET_WINDOW, used
+    once.
+    """
     _check_new_password(body.password)
+    profile = caller.profile
+    if profile.password_reset_until is None or profile.password_reset_until <= now:
+        raise ApiError(403, "RESET_LINK_REQUIRED")
     try:
-        gotrue.update_password(principal.access_token, body.password)
+        gotrue.update_password(caller.principal.access_token, body.password)
     except AuthServiceError as error:
         if error.error_code == "same_password":
             raise ApiError(422, "SAME_PASSWORD") from None
@@ -379,6 +394,8 @@ def change_password(body: PasswordIn, principal: CurrentPrincipal, gotrue: GoTru
         raise ApiError(401, "UNAUTHENTICATED") from None
     except AuthServiceUnavailable:
         raise _unavailable() from None
+    profile.password_reset_until = None
+    db.commit()
 
 
 @router.post("/logout", status_code=204, responses=error_responses(401))

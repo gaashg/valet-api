@@ -54,6 +54,9 @@ class Profile(Base):
     # SHA-256 of the one-time token in the bot's start link, and when it expires.
     telegram_link_hash: Mapped[bytes | None] = mapped_column(sa.LargeBinary)
     telegram_link_expires_at: Mapped[datetime | None]
+    # Until when a verified reset link lets this person set a new password, once
+    # (POST /api/auth/password). A session alone can't change it (ASVS 6.2.3).
+    password_reset_until: Mapped[datetime | None]
     # Request hours, "no requests today", "your spot was booked" (on), "guest vacated" (off).
     notification_prefs: Mapped[dict[str, Any]] = mapped_column(
         server_default=sa.text("'{}'::jsonb")

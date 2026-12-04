@@ -13,6 +13,7 @@ Supabase Auth is the in-memory fake from tests/fake_gotrue.py.
 """
 
 import json
+from datetime import timedelta
 
 import pytest
 import sqlalchemy as sa
@@ -23,7 +24,7 @@ from sqlalchemy.orm import Session
 from app.auth.gotrue import get_gotrue
 from app.models import Profile
 from app.services.accounts import alias_of
-from tests.db.conftest import make_profile
+from tests.db.conftest import Clock, make_profile
 from tests.fake_gotrue import SECRET_KEY, TOTP_CODE, FakeGoTrue, FakeUser
 
 pytestmark = pytest.mark.db
@@ -326,6 +327,69 @@ def test_password_reset(client: TestClient, db: Session, gotrue: FakeGoTrue) -> 
     )
     assert done.status_code == 204
     assert gotrue.users[str(profile.user_id)].password == "a new long password"
+
+
+def reset_session(client: TestClient, gotrue: FakeGoTrue) -> dict[str, str]:
+    client.post("/api/auth/recover", json={"email": EMAIL})
+    token_hash = gotrue.last_email().token_hash
+    body = {"type": "recovery", "token_hash": token_hash}
+    session = client.post("/api/auth/verify", json=body).json()
+    return {"Authorization": f"Bearer {session['access_token']}"}
+
+
+def test_a_session_alone_cannot_change_the_password(
+    client: TestClient, db: Session, gotrue: FakeGoTrue
+) -> None:
+    """ASVS 6.2.3: a stolen token must not be enough to lock the owner out."""
+    profile = signed_up(db, gotrue, EMAIL, confirmed=True)
+    login = client.post("/api/auth/login", json={"email": EMAIL, "password": PASSWORD}).json()
+    headers = {"Authorization": f"Bearer {login['access_token']}"}
+    response = client.post(
+        "/api/auth/password", json={"password": "a new long password"}, headers=headers
+    )
+    assert code(response) == "RESET_LINK_REQUIRED"
+    assert response.status_code == 403
+    assert gotrue.users[str(profile.user_id)].password == PASSWORD
+
+    # Nor does a magic link: it proves the email to log in, not to replace the password.
+    client.post("/api/auth/magic-link", json={"email": EMAIL})
+    sent = gotrue.last_email()
+    link = client.post(
+        "/api/auth/verify", json={"type": "magiclink", "token_hash": sent.token_hash}
+    )
+    headers = {"Authorization": f"Bearer {link.json()['access_token']}"}
+    response = client.post(
+        "/api/auth/password", json={"password": "a new long password"}, headers=headers
+    )
+    assert code(response) == "RESET_LINK_REQUIRED"
+
+
+def test_a_reset_link_allows_one_new_password(
+    client: TestClient, db: Session, gotrue: FakeGoTrue
+) -> None:
+    signed_up(db, gotrue, EMAIL, confirmed=True)
+    headers = reset_session(client, gotrue)
+    first = client.post(
+        "/api/auth/password", json={"password": "a new long password"}, headers=headers
+    )
+    assert first.status_code == 204
+    again = client.post(
+        "/api/auth/password", json={"password": "another long password"}, headers=headers
+    )
+    assert code(again) == "RESET_LINK_REQUIRED"
+
+
+def test_the_reset_window_closes(
+    client: TestClient, db: Session, gotrue: FakeGoTrue, clock: Clock
+) -> None:
+    profile = signed_up(db, gotrue, EMAIL, confirmed=True)
+    headers = reset_session(client, gotrue)
+    clock.now += timedelta(minutes=31)
+    response = client.post(
+        "/api/auth/password", json={"password": "a new long password"}, headers=headers
+    )
+    assert code(response) == "RESET_LINK_REQUIRED"
+    assert gotrue.users[str(profile.user_id)].password == PASSWORD
 
 
 def test_password_change_needs_a_session(client: TestClient, gotrue: FakeGoTrue) -> None:
