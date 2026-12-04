@@ -1,3 +1,12 @@
+# valet — Copyright (C) 2026 Gaash
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as published
+# by the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version. See <https://www.gnu.org/licenses/>.
+#
+# Additional terms under Section 7(b): see the NOTICE file.
+
 """Guest links (module 9, design 7.10, 8.6, 14.2).
 
 The clock starts at 06:00 UTC (08:00 in Israel). Spot 7 belongs to owner7 and spot 12

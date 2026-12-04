@@ -1,3 +1,12 @@
+# valet — Copyright (C) 2026 Gaash
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as published
+# by the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version. See <https://www.gnu.org/licenses/>.
+#
+# Additional terms under Section 7(b): see the NOTICE file.
+
 """The Telegram bot: sending messages and setting the webhook (design 10.1, 10.4).
 
 The bot token is a secret: it is part of every API address, so addresses are never logged.

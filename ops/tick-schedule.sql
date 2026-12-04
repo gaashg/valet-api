@@ -1,3 +1,12 @@
+-- valet — Copyright (C) 2026 Gaash
+--
+-- This program is free software: you can redistribute it and/or modify
+-- it under the terms of the GNU Affero General Public License as published
+-- by the Free Software Foundation, either version 3 of the License, or
+-- (at your option) any later version. See <https://www.gnu.org/licenses/>.
+--
+-- Additional terms under Section 7(b): see the NOTICE file.
+
 -- The 5-minute tick (design 4.1, 10.3): pg_cron in Supabase calls the server.
 --
 -- Run once per Supabase project, in the SQL editor, after the API is deployed.

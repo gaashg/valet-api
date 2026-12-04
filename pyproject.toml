@@ -3,6 +3,8 @@ name = "parking-api"
 version = "0.1.0"
 description = "Server for שכנייה, parking sharing between residents of one building"
 readme = "README.md"
+license = "AGPL-3.0-or-later"
+license-files = ["LICENSE", "NOTICE"]
 requires-python = ">=3.13"
 dependencies = [
     "alembic>=1.20.1",

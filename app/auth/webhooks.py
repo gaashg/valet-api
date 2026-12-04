@@ -1,3 +1,12 @@
+# valet — Copyright (C) 2026 Gaash
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as published
+# by the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version. See <https://www.gnu.org/licenses/>.
+#
+# Additional terms under Section 7(b): see the NOTICE file.
+
 """Checking signed calls from Supabase hooks (Standard Webhooks, design 6.2).
 
 Supabase signs ``{webhook-id}.{webhook-timestamp}.{body}`` with HMAC-SHA256. The secret

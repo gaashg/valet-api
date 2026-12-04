@@ -1,3 +1,12 @@
+# valet — Copyright (C) 2026 Gaash
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as published
+# by the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version. See <https://www.gnu.org/licenses/>.
+#
+# Additional terms under Section 7(b): see the NOTICE file.
+
 """Sending email through Gmail SMTP with an app password (design 6.4, item 4).
 
 Sending is synchronous and quick: the Send Email hook has to answer Supabase within

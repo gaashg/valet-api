@@ -1,3 +1,12 @@
+# valet — Copyright (C) 2026 Gaash
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as published
+# by the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version. See <https://www.gnu.org/licenses/>.
+#
+# Additional terms under Section 7(b): see the NOTICE file.
+
 """Search: free time = availability minus bookings (design 7.6, 9.2, 14.2).
 
 The clock starts on Thursday 10 December 2026 at 06:00 UTC, which is 08:00 in Israel.

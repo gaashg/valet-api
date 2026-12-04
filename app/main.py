@@ -1,6 +1,17 @@
+# valet — Copyright (C) 2026 Gaash
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as published
+# by the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version. See <https://www.gnu.org/licenses/>.
+#
+# Additional terms under Section 7(b): see the NOTICE file.
+
 from fastapi import APIRouter, FastAPI
 
+from app import __license__, __version__
 from app.api import (
+    about,
     admin,
     admin_activity,
     admin_building,
@@ -28,7 +39,8 @@ API_PREFIX = "/api"
 def create_app() -> FastAPI:
     app = FastAPI(
         title="parking-api",
-        version="0.1.0",
+        version=__version__,
+        license_info={"name": __license__, "identifier": __license__},
         openapi_url=f"{API_PREFIX}/openapi.json",
         docs_url=f"{API_PREFIX}/docs",
         redoc_url=None,
@@ -36,6 +48,7 @@ def create_app() -> FastAPI:
     install_error_handlers(app)
     api = APIRouter(prefix=API_PREFIX)
     api.include_router(health.router)
+    api.include_router(about.router)
     api.include_router(auth.router)
     api.include_router(me.router)
     api.include_router(join.router)

@@ -1,3 +1,12 @@
+# valet — Copyright (C) 2026 Gaash
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as published
+# by the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version. See <https://www.gnu.org/licenses/>.
+#
+# Additional terms under Section 7(b): see the NOTICE file.
+
 """Settings, read from environment variables (and from .env in local development).
 
 Secrets never get defaults here. A missing secret fails at startup, not at first use.
@@ -48,6 +57,10 @@ class Settings(DatabaseSettings):
 
     # Where the web app lives. Links in emails point here.
     app_base_url: str = "http://localhost:3000"
+
+    # Where users get the source of the code that runs here (GNU AGPL section 13). A
+    # modified copy that runs as a service must point this at its own source.
+    source_code_url: str = "https://github.com/gaashg/valet-api"
 
     # --- Supabase Auth (design 6.4) ---------------------------------------------------
     # Optional so that tests and local tools run without them; required in production.

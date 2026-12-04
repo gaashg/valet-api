@@ -2,6 +2,8 @@
 
 The server for שכנייה. The project-wide rules are in `../CLAUDE.md`, and the design is in `../docs/design.md`. Progress is tracked in `../PROGRESS.md`. This file covers only this repo.
 
+This repo is `github.com/gaashg/valet-api` (public). The web app is a separate repo, `github.com/gaashg/valet-web`, checked out next to this one as `../parking-web`. The docs folder and `PROGRESS.md` sit in the parent folder, outside both repos.
+
 ## Commands
 
 All commands run from this folder, through uv.
@@ -17,6 +19,7 @@ All commands run from this folder, through uv.
 | Start or stop the local dev database | `uv run python -m devtools.portable_pg start` (or `stop`, `status`, `url`) |
 | New migration | `uv run alembic revision --autogenerate -m "<what>"`, then review it by hand |
 | Apply migrations | `uv run alembic upgrade head` (uses `DATABASE_URL`) |
+| Add the license header where it is missing | `uv run python -m devtools.license_headers` (`--check` only lists) |
 
 - Ask before adding any dependency: every download needs approval.
 - Never run a migration against production without asking.
@@ -25,6 +28,7 @@ All commands run from this folder, through uv.
 
 ```
 app/
+  __init__.py      __version__ and __license__
   main.py          FastAPI app; every route is under /api
   config.py        settings from env (.env locally); secrets have no defaults
   cli.py           setup commands (create-building, add-spots, grant-system-admin,
@@ -53,7 +57,7 @@ app/
 migrations/        Alembic; versions/NNNN_<slug>.py
 ops/               SQL the admin runs once in Supabase (tick-schedule.sql: pg_cron)
 vercel.json        the daily keepalive cron
-devtools/          local-only helpers (portable PostgreSQL)
+devtools/          local-only helpers: portable PostgreSQL, the license header tool
 tests/             unit tests; tests/db/ needs PostgreSQL (marker: db)
   auth_helpers.py  signs test access tokens: bearer(user_id, aal="aal2")
   fake_gotrue.py   an in-memory Supabase Auth, through httpx.MockTransport
@@ -74,7 +78,7 @@ Notifications:
 - Never send from inside a transaction, and never let sending fail a request.
 - A channel without its settings is off (`get_channels()`). Tests always use `tests/fake_channels.py`.
 
-CI for this app is `../.github/workflows/api.yml`. It runs only when `parking-api/` changes.
+CI is `.github/workflows/ci.yml`: ruff, then pytest against PostgreSQL 17. The web repo's CI checks out this repo's `main` to check its generated API types, so an API change that alters `/api/openapi.json` needs `npm run gen:api` in the web repo.
 
 ## Conventions
 
@@ -95,6 +99,10 @@ CI for this app is `../.github/workflows/api.yml`. It runs only when `parking-ap
 - **Logging.** Never log personal data, decrypted values, tokens or keys. Error messages from `app.security` never include them.
 - **Tests.** Every rule that prevents a double booking or a data leak gets a test (design 14.2). Database behavior is tested against real PostgreSQL, never SQLite.
 - **Language.** Code, comments and commits are in English. UI strings are in Hebrew, in one strings file.
+- **License (AGPL-3.0-or-later, with the attribution terms in `NOTICE`).**
+  - Every source file starts with the license header, in its language's comment syntax: `#` for Python and the Mako migration template, `--` for SQL. Empty files don't need one. The header goes before the module docstring. `tests/test_license_headers.py` fails without it; `uv run python -m devtools.license_headers` adds it.
+  - A new dependency needs a license compatible with the AGPL: MIT, BSD, ISC, Apache-2.0, MPL-2.0, PSF, LGPL, GPL-3.0 or AGPL-3.0. Never GPL-2.0-only, proprietary or non-commercial.
+  - `GET /api/about` gives the license, the credit and `SOURCE_CODE_URL` (AGPL section 13). The web app's about screen shows them.
 
 ## Database for tests
 
