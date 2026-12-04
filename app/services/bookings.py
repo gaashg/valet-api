@@ -36,6 +36,7 @@ from app.models.enums import (
     BookingActor,
     BookingStatus,
     CancelReason,
+    MemberStatus,
 )
 from app.services import audit, notifications
 from app.services.availability import (
@@ -64,7 +65,8 @@ def is_exclusion_violation(error: sa.exc.IntegrityError) -> bool:
 
 
 def lock_spots(db: Session, building_id: uuid.UUID, ids: list[uuid.UUID]) -> dict[uuid.UUID, Spot]:
-    """Lock these spots for the rest of the transaction, always in id order.
+    """Lock these spots for the rest of the transaction, always in id order
+    (app/services/locking.py).
 
     PostgreSQL locks the rows after sorting them, so two transactions that lock
     overlapping sets wait for each other instead of deadlocking. The rows are read again
@@ -137,17 +139,6 @@ def book(
     period = booking_period(building, request.start, request.end, now)
     if not 1 <= request.quantity <= MAX_QUANTITY or len(request.spot_ids) > request.quantity:
         raise ApiError(422, "VALIDATION_ERROR")
-    # The caller's membership row is locked first, so two requests of one person are
-    # counted one after the other and can't pass the limit together.
-    db.execute(
-        sa.select(Role.id)
-        .where(Role.building_id == building.id, Role.user_id == user_id)
-        .with_for_update()
-    )
-    limit = building.effective_settings().max_future_bookings
-    if open_booking_count(db, building.id, user_id, now) + request.quantity > limit:
-        raise ApiError(429, "LIMIT_REACHED")
-
     spots = {spot.id: spot for spot in building_spots(db, building.id)}
     chosen = list(dict.fromkeys(request.spot_ids))
     if any(spot_id not in spots for spot_id in chosen):
@@ -167,9 +158,22 @@ def book(
     )
     ranked = [*chosen, *(spot.id for spot in others)]
     locked = lock_spots(db, building.id, ranked)
+    # Then the caller's membership row (app/services/locking.py), so two requests of one
+    # person are counted one after the other and can't pass the limit together. Its
+    # status is read again under the lock: the person may have left while this waited.
+    status = db.scalar(
+        sa.select(Role.status)
+        .where(Role.building_id == building.id, Role.user_id == user_id)
+        .with_for_update()
+    )
+    if status != MemberStatus.ACTIVE:
+        raise ApiError(403, "NOT_ACTIVE_MEMBER")
+    limit = building.effective_settings().max_future_bookings
+    if open_booking_count(db, building.id, user_id, now) + request.quantity > limit:
+        raise ApiError(429, "LIMIT_REACHED")
     taken = occupancy(db, building.id, period, ranked)  # read again, under the lock
 
-    status = BookingStatus.ACTIVE if period.start <= now else BookingStatus.CONFIRMED
+    initial = BookingStatus.ACTIVE if period.start <= now else BookingStatus.CONFIRMED
     booked: list[Booking] = []
     for spot_id in ranked:
         if len(booked) == request.quantity:
@@ -182,7 +186,7 @@ def book(
             spot_id=spot_id,
             user_id=user_id,
             period=period.as_range(),
-            status=status,
+            status=initial,
             for_guest=request.for_guest,
             request_id=request.request_id,
         )

@@ -30,6 +30,7 @@ name anyway (design 10.2).
 """
 
 import uuid
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, time
 from enum import StrEnum
@@ -569,6 +570,26 @@ def cancel(
     return _view(db, request, RequestRole.REQUESTER, user_id, now)
 
 
+def lock_open(db: Session, building_id: uuid.UUID, user_ids: Iterable[uuid.UUID]) -> None:
+    """Lock these people's open parking requests, in id order. The paths where a resident
+    leaves call it before they lock the spots, since ``departure`` closes the requests
+    (app/services/locking.py)."""
+    ids = list(user_ids)
+    if not ids:
+        return
+    db.execute(
+        sa.select(BuildingRequest.id)
+        .where(
+            BuildingRequest.building_id == building_id,
+            BuildingRequest.requester_id.in_(ids),
+            BuildingRequest.kind == RequestKind.PARKING,
+            BuildingRequest.status == RequestStatus.OPEN,
+        )
+        .order_by(BuildingRequest.id)
+        .with_for_update()
+    )
+
+
 def close_for_departure(
     db: Session, building_id: uuid.UUID, user_id: uuid.UUID, now: datetime
 ) -> int:
@@ -583,6 +604,7 @@ def close_for_departure(
             BuildingRequest.kind == RequestKind.PARKING,
             BuildingRequest.status == RequestStatus.OPEN,
         )
+        .order_by(BuildingRequest.id)
         .with_for_update()
     ).all()
     for request in rows:

@@ -24,7 +24,6 @@ from sqlalchemy.orm import Session
 from app.errors import ApiError
 from app.models import ParkingMap, Spot
 from app.services import audit
-from app.services.spots import get_spot
 
 MIN_SIDE = 100
 MAX_SIDE = 10_000
@@ -165,8 +164,11 @@ def save_image(
     return parking_map, old_path
 
 
-def map_spots(db: Session, map_id: uuid.UUID) -> list[Spot]:
-    return list(db.scalars(sa.select(Spot).where(Spot.map_id == map_id)))
+def map_spots(db: Session, map_id: uuid.UUID, *, for_update: bool = False) -> list[Spot]:
+    query = sa.select(Spot).where(Spot.map_id == map_id).order_by(Spot.id)
+    if for_update:  # in id order (app/services/locking.py)
+        query = query.with_for_update()
+    return list(db.scalars(query))
 
 
 Polygon = list[tuple[float, float]]
@@ -181,8 +183,20 @@ def save_positions(
 ) -> None:
     """Place spots on this map, or take them off it (``None``)."""
     get_map(db, building_id, map_id, for_update=True)
+    # All the spots at once, in id order (app/services/locking.py).
+    locked = {
+        spot.id: spot
+        for spot in db.scalars(
+            sa.select(Spot)
+            .where(Spot.building_id == building_id, Spot.id.in_(list(positions)))
+            .order_by(Spot.id)
+            .with_for_update()
+        )
+    }
     for spot_id, polygon in positions.items():
-        spot = get_spot(db, building_id, spot_id, for_update=True)
+        spot = locked.get(spot_id)
+        if spot is None:  # another building's spot is "not found" too
+            raise ApiError(404, "SPOT_NOT_FOUND")
         if polygon is None:
             if spot.map_id == map_id:
                 spot.map_id = None
@@ -204,7 +218,7 @@ def save_positions(
 def delete_map(db: Session, building_id: uuid.UUID, admin_id: uuid.UUID, map_id: uuid.UUID) -> str:
     """Delete the plan and take its spots off it. Returns the image path to delete."""
     parking_map = get_map(db, building_id, map_id, for_update=True)
-    for spot in map_spots(db, map_id):
+    for spot in map_spots(db, map_id, for_update=True):
         spot.map_id = None
         spot.map_polygon = None
     path = parking_map.image_path

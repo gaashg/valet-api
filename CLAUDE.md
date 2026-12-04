@@ -51,7 +51,8 @@ app/
                    guests: guest links, "חניתי כאן" and "פיניתי" without an account;
                    attempts: login, code and auth-email limits, counted in rate_hits;
                    deletion: a person deleting their own account; rotation: moving
-                   stored values onto the newest key)
+                   stored values onto the newest key; locking: the order every
+                   transaction locks rows in, read it before adding a FOR UPDATE)
   notify/          channel senders: Web Push by hand (RFC 8291/8292), the Telegram
                    bot, get_channels(); messages.py renders a notification's text
   timeslots.py     the clock (get_now, which tests replace), 10-minute slots, interval

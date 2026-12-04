@@ -29,7 +29,7 @@ from app.config import get_settings
 from app.errors import ApiError
 from app.models import Building, Invite, Profile, Role, Spot
 from app.models.enums import InviteKind, MemberRole, MemberStatus
-from app.services import audit, departure, notifications
+from app.services import audit, departure, notifications, parking_requests
 from app.services.spots import assign, building_spots, residents_of, spots_held_by, unassign
 
 INVITE_DAYS = 7
@@ -264,6 +264,13 @@ def accept_invite(
     """
     invite = find_open_invite(db, token, now, for_update=True)
     building = db.get_one(Building, invite.building_id)
+    leaving: set[uuid.UUID] = set()
+    if invite.kind == InviteKind.REPLACE:
+        # The people who will leave, read before the spots are locked: their open requests
+        # are locked first (app/services/locking.py).
+        unlocked = invite_spots(building_spots(db, building.id), invite)
+        leaving = set().union(*map(residents_of, unlocked)) - {profile.user_id}
+        parking_requests.lock_open(db, building.id, sorted(leaving))
     spots = building_spots(db, building.id, for_update=True)
     chosen = invite_spots(spots, invite)
 
@@ -276,6 +283,8 @@ def accept_invite(
         for spot in chosen:
             replaced |= residents_of(spot)
         replaced.discard(profile.user_id)
+        if not replaced <= leaving:  # someone was assigned in between
+            raise ApiError(409, "TRY_AGAIN")
         # Checked again here: someone may have become an admin since the invite was made.
         _refuse_replacing_admins(db, building.id, replaced, invite.invited_by)
         for user_id in sorted(replaced):
@@ -377,7 +386,9 @@ def leave_all(db: Session, user_id: uuid.UUID, *, reason: str, now: datetime) ->
         )
     )
     for building_id in building_ids:
-        spots = building_spots(db, building_id, for_update=True)  # spots, then the role
+        # Requests, spots, then the role (app/services/locking.py).
+        parking_requests.lock_open(db, building_id, [user_id])
+        spots = building_spots(db, building_id, for_update=True)
         building = db.get_one(Building, building_id)
         _leave(db, building, spots, user_id, actor_id=user_id, reason=reason, now=now)
     return len(building_ids)
@@ -396,6 +407,8 @@ def change_status(
     left is told on their own channel (design 7.3 item 8)."""
     if user_id == admin_id:
         raise ApiError(400, "CANNOT_CHANGE_SELF")
+    if act == MemberAction.LEFT:  # requests, spots, then the role (app/services/locking.py)
+        parking_requests.lock_open(db, building_id, [user_id])
     spots = building_spots(db, building_id, for_update=True)
     role = _lock_role(db, building_id, user_id)
     if role is None:
