@@ -145,18 +145,34 @@ def remind_ended(db: Session, now: datetime) -> int:
 
 
 def mark_overstays(db: Session, now: datetime) -> int:
-    """Design 7.7 item 3: past the end and the grace period, without "פיניתי"."""
-    bookings = db.scalars(
-        sa.select(Booking).where(Booking.status.in_(RUNNING), sa.func.upper(Booking.period) <= now)
+    """Design 7.7 item 3: past the end and the grace period, without "פיניתי".
+
+    One conditional UPDATE per candidate, so a "פיניתי" or an extension that commits
+    while the tick runs wins: PostgreSQL re-checks the WHERE on the row it waited for
+    (CR-8).
+    """
+    candidates = db.execute(
+        sa.select(Booking.id, Booking.building_id).where(
+            Booking.status.in_(RUNNING), sa.func.upper(Booking.period) <= now
+        )
     ).all()
     buildings = _Buildings(db)
     marked = 0
-    for booking in bookings:
-        settings = buildings(booking.building_id).effective_settings()
-        end = Interval.of(booking.period).end
-        if end + timedelta(minutes=settings.overstay_grace_minutes) <= now:
-            booking.status = BookingStatus.OVERSTAY
-            marked += 1
+    for booking_id, building_id in candidates:
+        grace = timedelta(
+            minutes=buildings(building_id).effective_settings().overstay_grace_minutes
+        )
+        result = db.execute(
+            sa.update(Booking)
+            .where(
+                Booking.id == booking_id,
+                Booking.status.in_(RUNNING),
+                sa.func.upper(Booking.period) <= now - grace,
+            )
+            .values(status=BookingStatus.OVERSTAY)
+            .execution_options(synchronize_session=False)
+        )
+        marked += result.rowcount
     db.commit()
     return marked
 

@@ -21,6 +21,8 @@ from sqlalchemy.orm import Session
 
 from app.models import Booking, Building, Profile, Spot
 from app.models.enums import BookingActor, BookingStatus
+from app.services import ending
+from app.timeslots import Interval
 from tests.auth_helpers import bearer
 from tests.db.conftest import Clock
 from tests.db.notify_helpers import (
@@ -228,6 +230,40 @@ def test_the_same_booker_next_is_not_warned(
     book(client, people["booker"], spots[0], at(8.5), at(9))
     clock.now = at(8) + timedelta(minutes=10)
     assert tick(client)["next_warned"] == 0
+
+
+@pytest.mark.parametrize("racer", ["vacate", "extend"])
+def test_the_tick_never_overwrites_a_change_that_lands_first(
+    client: TestClient,
+    clock: Clock,
+    db: Session,
+    people,
+    spots,
+    monkeypatch: pytest.MonkeyPatch,
+    racer: str,
+) -> None:
+    """The tick reads the candidates, then the booker taps "פיניתי" or extends and
+    commits, then the tick writes (CR-8)."""
+    free(db, spots[0], at(7), at(10))
+    booking_id = book(client, people["booker"], spots[0], at(7), at(8))
+    now = at(8) + timedelta(minutes=10)
+
+    class Racing(ending._Buildings):
+        def __call__(self, building_id):
+            with Session(db.get_bind()) as other:
+                booking = other.get_one(Booking, booking_id)
+                if racer == "vacate":
+                    booking.status = BookingStatus.COMPLETED
+                else:
+                    booking.period = Interval(at(7), at(9)).as_range()
+                other.commit()
+            return super().__call__(building_id)
+
+    before = status_of(db, booking_id).status
+    monkeypatch.setattr(ending, "_Buildings", Racing)
+    assert ending.mark_overstays(db, now) == 0
+    expected = BookingStatus.COMPLETED if racer == "vacate" else before
+    assert status_of(db, booking_id).status == expected
 
 
 def test_extending_ends_the_overstay(
