@@ -45,7 +45,7 @@ from app.services import attempts, auth_hold
 from app.services.accounts import MAX_EMAIL_LENGTH, alias_of, clean_email, find_profile
 from app.strings import APP_NAME
 from app.timefloor import start_floor
-from app.timeslots import Now
+from app.timeslots import Now, utc_now
 
 log = logging.getLogger(__name__)
 
@@ -433,12 +433,13 @@ def change_password(
 
 
 @router.post("/logout", status_code=204, responses=error_responses(401, 429, 503))
-def logout(body: LogoutIn, principal: CurrentPrincipal, gotrue: GoTrue) -> None:
+def logout(body: LogoutIn, principal: CurrentPrincipal, db: DbSession, gotrue: GoTrue) -> None:
     """End this session ("local"), or every session of the account ("global").
 
     A session that is already gone is a successful logout. A global logout that
     Supabase Auth couldn't carry out answers 429 or 503, so nobody believes a lost
-    phone was logged out when it wasn't (web CR-9).
+    phone was logged out when it wasn't (web CR-9). One that worked also refuses
+    the access tokens already issued, and stops push on every device.
     """
     if body.scope == "local":
         _quietly("logout", gotrue.logout, principal.access_token, body.scope)
@@ -451,6 +452,12 @@ def logout(body: LogoutIn, principal: CurrentPrincipal, gotrue: GoTrue) -> None:
         log.info("logout: auth service answered %s %s", error.status_code, error.error_code)
     except AuthServiceUnavailable:
         raise _unavailable() from None
+    profile = db.get(Profile, principal.user_id)
+    if profile is not None:
+        # The real clock, not Now: it is compared with the tokens' "iat".
+        profile.sessions_ended_at = utc_now()
+        profile.push_subscriptions = None
+        db.commit()
 
 
 @router.post("/mfa/enroll", response_model=MfaEnrollOut, responses=error_responses(401, 503))

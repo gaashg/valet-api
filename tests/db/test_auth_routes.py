@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session
 from app.auth.gotrue import get_gotrue
 from app.models import Profile
 from app.services.accounts import alias_of
+from tests.auth_helpers import bearer
 from tests.db.conftest import Clock, make_profile
 from tests.fake_gotrue import SECRET_KEY, TOTP_CODE, FakeGoTrue, FakeUser
 
@@ -486,14 +487,46 @@ def test_logout_succeeds_even_if_the_session_is_gone(
 def test_logout_everywhere_ends_the_other_sessions(
     client: TestClient, db: Session, gotrue: FakeGoTrue
 ) -> None:
-    signed_up(db, gotrue, EMAIL, confirmed=True)
+    profile = signed_up(db, gotrue, EMAIL, confirmed=True)
     here = client.post("/api/auth/login", json={"email": EMAIL, "password": PASSWORD}).json()
     there = client.post("/api/auth/login", json={"email": EMAIL, "password": PASSWORD}).json()
+    other_phone = {"Authorization": f"Bearer {there['access_token']}"}
+    assert client.get("/api/me", headers=other_phone).status_code == 200
+    profile.push_subscriptions = [{"endpoint": "https://push.test/1", "p256dh": "k", "auth": "a"}]
+    db.commit()
+
     headers = {"Authorization": f"Bearer {here['access_token']}"}
     response = client.post("/api/auth/logout", json={"scope": "global"}, headers=headers)
     assert response.status_code == 204
+    # The other phone's token hasn't expired, but it's refused, and it can't be renewed.
+    assert client.get("/api/me", headers=other_phone).status_code == 401
     response = client.post("/api/auth/refresh", json={"refresh_token": there["refresh_token"]})
     assert response.status_code == 401
+    db.refresh(profile)
+    assert profile.push_subscriptions is None
+    assert profile.sessions_ended_at is not None
+
+    # A token issued after it works.
+    later = int(profile.sessions_ended_at.timestamp()) + 1
+    assert client.get("/api/me", headers=bearer(profile.user_id, iat=later)).status_code == 200
+
+
+def test_logging_out_here_leaves_the_other_sessions(
+    client: TestClient, db: Session, gotrue: FakeGoTrue
+) -> None:
+    profile = signed_up(db, gotrue, EMAIL, confirmed=True)
+    here = client.post("/api/auth/login", json={"email": EMAIL, "password": PASSWORD}).json()
+    there = client.post("/api/auth/login", json={"email": EMAIL, "password": PASSWORD}).json()
+    profile.push_subscriptions = [{"endpoint": "https://push.test/1", "p256dh": "k", "auth": "a"}]
+    db.commit()
+    headers = {"Authorization": f"Bearer {here['access_token']}"}
+    response = client.post("/api/auth/logout", json={"scope": "local"}, headers=headers)
+    assert response.status_code == 204
+    other_phone = {"Authorization": f"Bearer {there['access_token']}"}
+    assert client.get("/api/me", headers=other_phone).status_code == 200
+    db.refresh(profile)
+    assert profile.sessions_ended_at is None
+    assert profile.push_subscriptions is not None
 
 
 @pytest.mark.parametrize(
@@ -504,12 +537,14 @@ def test_logout_everywhere_says_when_it_failed(
     client: TestClient, db: Session, gotrue: FakeGoTrue, failure: tuple, expected: tuple
 ) -> None:
     """Unlike logging out here, a global logout that didn't happen must not look done."""
-    signed_up(db, gotrue, EMAIL, confirmed=True)
+    profile = signed_up(db, gotrue, EMAIL, confirmed=True)
     login = client.post("/api/auth/login", json={"email": EMAIL, "password": PASSWORD}).json()
     headers = {"Authorization": f"Bearer {login['access_token']}"}
     gotrue.fail["/logout"] = failure
     response = client.post("/api/auth/logout", json={"scope": "global"}, headers=headers)
     assert (response.status_code, response.json()["code"]) == expected
+    db.refresh(profile)
+    assert profile.sessions_ended_at is None
     # Logging out of this phone alone still succeeds quietly.
     gotrue.fail["/logout"] = failure
     response = client.post("/api/auth/logout", json={"scope": "local"}, headers=headers)

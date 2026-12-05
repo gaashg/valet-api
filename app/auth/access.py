@@ -74,6 +74,11 @@ def get_caller(principal: CurrentPrincipal, db: DbSession) -> Caller:
     profile = db.get(Profile, principal.user_id)
     if profile is None:  # the account was deleted, or signup never finished
         raise unauthenticated()
+    ended = profile.sessions_ended_at
+    if ended is not None and principal.issued_at <= int(ended.timestamp()):
+        # Issued before the person logged out of every device (web CR-9). Its session
+        # is gone, but the token itself would still check out until it expires.
+        raise unauthenticated()
     return Caller(principal, profile)
 
 

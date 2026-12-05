@@ -44,6 +44,7 @@ class Principal:
     user_id: uuid.UUID
     aal: str  # "aal1" (password or link) or "aal2" (also passed two-factor authentication)
     session_id: str | None
+    issued_at: int  # the token's "iat", in Unix seconds
     access_token: str  # passed on to Supabase for calls made on the user's behalf
 
     @property
@@ -78,6 +79,7 @@ class TokenVerifier:
                 user_id=uuid.UUID(claims["sub"]),
                 aal=str(claims.get("aal", "aal1")),
                 session_id=claims.get("session_id"),
+                issued_at=int(claims["iat"]),
                 access_token=token,
             )
         except InvalidToken:
