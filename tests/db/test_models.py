@@ -71,14 +71,14 @@ def test_encrypted_value_cannot_be_moved_to_another_column(db: Session) -> None:
 
 def test_spot_residents_are_encrypted(db: Session, building: Building) -> None:
     user_id = "6f1c1f1e-0000-4000-8000-000000000001"
-    spot = Spot(building_id=building.id, number="12", assigned_user_ids=[user_id])
+    spot = Spot(building_id=building.id, number="12", assigned_residents=[user_id])
     db.add(spot)
     db.commit()
 
     stored = raw(db, "SELECT assigned_residents_enc FROM spots WHERE id = :id", id=spot.id)[0]
     assert user_id.encode() not in bytes(stored)
     db.expunge_all()
-    assert db.get(Spot, spot.id).assigned_user_ids == [user_id]  # type: ignore[union-attr]
+    assert db.get(Spot, spot.id).assigned_residents == [user_id]  # type: ignore[union-attr]
 
 
 def test_building_settings_defaults_follow_design(db: Session, building: Building) -> None:

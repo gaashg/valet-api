@@ -779,6 +779,21 @@ def test_lists_keep_30_days_of_history(
     assert [b["id"] for b in theirs["bookings"]] == [str(recent.id)]
 
 
+def test_a_new_holder_sees_only_bookings_since_they_got_the_spot(
+    client: TestClient, clock: Clock, db: Session, people: dict, spots: list[Spot]
+) -> None:
+    """CR-23: the bookers of the spot's previous holder stay hidden from the next one."""
+    before = taken(db, spots[0], at(9, day=9), at(10, day=9), people["booker"])
+    running = taken(db, spots[0], at(7), at(9), people["neighbour"])
+    owner = people["owner7"].user_id
+    spots[0].assigned_residents = [{"user": str(owner), "since": at(6).isoformat()}]
+    db.commit()
+
+    theirs = client.get("/api/spots/bookings", headers=bearer(owner)).json()["bookings"]
+    assert [b["id"] for b in theirs] == [str(running.id)]
+    assert str(before.id) not in str(theirs)
+
+
 # --- the tick ------------------------------------------------------------------------
 
 

@@ -12,6 +12,10 @@
 Assignments live encrypted inside each spot (``spots.assigned_residents``), so these
 helpers load a building's spots and decrypt them in Python. A building has tens of
 spots, so this is cheap.
+
+Each entry is a resident's id as text, or ``{"user": id, "since": ISO time}`` with when
+they were assigned to the spot (CR-23). Every reader accepts both, and a rewrite keeps
+each remaining resident's entry as it was, so their time isn't reset.
 """
 
 import csv
@@ -19,6 +23,7 @@ import io
 import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from datetime import datetime
 from enum import StrEnum
 
 import sqlalchemy as sa
@@ -41,7 +46,30 @@ def residents_of(spot: Spot) -> set[uuid.UUID]:
     """Everyone assigned to the spot, in any status. A pending member is assigned the
     spots they chose before the admin approves (open issue 4), so anything shown to
     other people, or sent to the owners, uses ``active_residents_of`` instead."""
-    return {uuid.UUID(value) for value in spot.assigned_user_ids or []}
+    return set(_entries(spot))
+
+
+def assigned_since(spot: Spot, user_id: uuid.UUID) -> datetime | None:
+    """When the resident was assigned to the spot. None for an entry without a time."""
+    entry = _entries(spot).get(user_id)
+    if isinstance(entry, dict) and entry.get("since"):
+        return datetime.fromisoformat(entry["since"])
+    return None
+
+
+type Entry = str | dict[str, str]
+
+
+def _entries(spot: Spot) -> dict[uuid.UUID, Entry]:
+    found: dict[uuid.UUID, Entry] = {}
+    for entry in spot.assigned_residents or []:
+        found[uuid.UUID(entry["user"] if isinstance(entry, dict) else entry)] = entry
+    return found
+
+
+def _store(spot: Spot, entries: dict[uuid.UUID, Entry]) -> None:
+    # A new list, so it is saved.
+    spot.assigned_residents = [entries[user_id] for user_id in sorted(entries)] or None
 
 
 def only_active(db: Session, building_id: uuid.UUID, ids: Iterable[uuid.UUID]) -> set[uuid.UUID]:
@@ -72,13 +100,15 @@ def spots_held_by(spots: Iterable[Spot], user_id: uuid.UUID) -> list[Spot]:
 
 
 def assign(spot: Spot, user_id: uuid.UUID) -> None:
-    residents = residents_of(spot) | {user_id}
-    spot.assigned_user_ids = sorted(str(r) for r in residents)  # a new list, so it is saved
+    entries = _entries(spot)
+    entries.setdefault(user_id, str(user_id))
+    _store(spot, entries)
 
 
 def unassign(spot: Spot, user_id: uuid.UUID) -> None:
-    residents = residents_of(spot) - {user_id}
-    spot.assigned_user_ids = sorted(str(r) for r in residents) or None
+    entries = _entries(spot)
+    entries.pop(user_id, None)
+    _store(spot, entries)
 
 
 def spot_numbers(spots: Iterable[Spot]) -> list[str]:
@@ -192,9 +222,10 @@ def set_residents(
     )
     if wanted - members:
         raise ApiError(404, "MEMBER_NOT_FOUND")
-    before = residents_of(spot)
+    entries = _entries(spot)
+    before = set(entries)
     if wanted != before:
-        spot.assigned_user_ids = sorted(str(r) for r in wanted) or None
+        _store(spot, {r: entries.get(r, str(r)) for r in wanted})
         audit.record(
             db,
             action="spot.residents",

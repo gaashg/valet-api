@@ -48,6 +48,7 @@ from app.services.availability import (
 )
 from app.services.spots import (
     active_residents_of,
+    assigned_since,
     building_spots,
     natural_key,
     only_active,
@@ -495,15 +496,25 @@ class SpotBooking:
 def spot_bookings(
     db: Session, building: Building, user_id: uuid.UUID, now: datetime
 ) -> list[SpotBooking]:
-    """Bookings on the caller's spots, of the last 30 days and the future (design 7.6 item 7)."""
-    mine = [s.id for s in building_spots(db, building.id) if user_id in residents_of(s)]
+    """Bookings on the caller's spots, of the last 30 days and the future (design 7.6 item 7).
+
+    On each spot, only bookings that end after the caller was assigned to it: a new
+    holder doesn't see who booked the spot from the one before (CR-23). An entry without
+    a time (assigned before CR-23) keeps the full 30 days.
+    """
+    oldest = now - HISTORY
+    mine = []
+    for spot in building_spots(db, building.id):
+        if user_id in residents_of(spot):
+            since = assigned_since(spot, user_id)
+            after = max(oldest, since) if since else oldest
+            mine.append(sa.and_(Booking.spot_id == spot.id, sa.func.upper(Booking.period) > after))
+    if not mine:
+        return []
     rows = db.execute(
         sa.select(Booking, Spot)
         .join(Spot, Spot.id == Booking.spot_id)
-        .where(
-            Booking.spot_id.in_(mine),
-            sa.func.upper(Booking.period) > now - HISTORY,
-        )
+        .where(sa.or_(*mine))
         .order_by(sa.func.lower(Booking.period), Spot.id)
     ).all()
     profiles = _profiles(db, {b.user_id for b, _ in rows if b.user_id is not None})

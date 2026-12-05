@@ -43,9 +43,11 @@ class Spot(Base):
     floor: Mapped[str | None] = mapped_column(sa.String(16))
     # Which garage entrance the spot is reached from, when there is more than one.
     entrance: Mapped[str | None] = mapped_column(sa.String(32))
-    # User ids (as strings) of the residents assigned to this spot. Encrypted: it links
-    # people to spots (design 5.4). The server decrypts a building's spots when needed.
-    assigned_user_ids: Mapped[list[str] | None] = mapped_column(
+    # The residents assigned to this spot, one entry each: the user id as text, or
+    # {"user": id, "since": ISO time} with when they were assigned (CR-23). Read it only
+    # through app/services/spots.py. Encrypted: it links people to spots (design 5.4).
+    # The server decrypts a building's spots when needed.
+    assigned_residents: Mapped[list[str | dict[str, str]] | None] = mapped_column(
         "assigned_residents_enc", EncryptedJSON("spots.assigned_residents")
     )
     notes: Mapped[str | None] = mapped_column(sa.Text)
