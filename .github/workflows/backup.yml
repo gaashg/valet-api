@@ -8,8 +8,9 @@ on:
     - cron: "17 1 * * 0" # Sundays, 01:17 UTC
   workflow_dispatch:
 
-permissions:
-  contents: read
+# No permissions: the job doesn't check out the repo, and the artifact upload uses the
+# runner's own token. The one action is pinned to a full commit SHA (CR-24).
+permissions: {}
 
 concurrency:
   group: backup
@@ -19,17 +20,20 @@ jobs:
   dump:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # The database secret is not here: only the dump step gets it, so no other step, and
+    # no third-party action, ever has it in its environment (CR-24).
     env:
-      # The Session pooler string (port 5432, IPv4), with ?sslmode=require. A secret.
-      BACKUP_DATABASE_URL: ${{ secrets.BACKUP_DATABASE_URL }}
       # The admin's GPG public key, armored. A variable: it is not secret.
       BACKUP_PUBLIC_KEY: ${{ vars.BACKUP_PUBLIC_KEY }}
-      # pg_dump must be at least the server's major version.
-      PG_IMAGE: postgres:17
+      # pg_dump must be at least the server's major version. Pinned by digest, because it
+      # runs with the database secret. Update the digest by hand (ops/backup.md).
+      PG_IMAGE: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
     steps:
       - name: Check the settings
+        env:
+          HAS_DATABASE_URL: ${{ secrets.BACKUP_DATABASE_URL != '' }}
         run: |
-          if [ -z "$BACKUP_DATABASE_URL" ]; then
+          if [ "$HAS_DATABASE_URL" != "true" ]; then
             echo "::error::The BACKUP_DATABASE_URL secret is not set. See ops/backup.md."; exit 1
           fi
           if [ -z "$BACKUP_PUBLIC_KEY" ]; then
@@ -45,6 +49,9 @@ jobs:
 
       - name: Dump and encrypt
         id: dump
+        env:
+          # The Session pooler string (port 5432, IPv4), with ?sslmode=require. A secret.
+          BACKUP_DATABASE_URL: ${{ secrets.BACKUP_DATABASE_URL }}
         run: |
           set -euo pipefail
           stamp=$(date -u +%Y-%m-%d)
@@ -67,7 +74,7 @@ jobs:
           ls -l backup
           echo "stamp=$stamp" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: db-backup-${{ steps.dump.outputs.stamp }}
           path: backup/

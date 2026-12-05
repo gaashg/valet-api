@@ -51,11 +51,21 @@ All of this uses `gpg` from Git for Windows, in Git Bash. Nothing needs to be do
 ## Every month
 
 - Open the Actions tab → Backup: the last Sunday's run is green and has its artifact.
+- Merge Dependabot's pull requests for the actions. They update the pinned commit SHAs.
 - GitHub turns off scheduled workflows in a repo with no commits for 60 days, and sends an email first. Turn it back on from the same page.
 
 ## Every quarter: the restore drill
 
 This restores the latest backup into a throwaway local database, and proves that the backup opens and that the keys read every value. It takes about 10 minutes.
+
+Before it, update the `postgres:17` image digest in `backup.yml` (`PG_IMAGE`). It is pinned because it runs with the database secret, and Dependabot doesn't update it. Read the current digest in Git Bash. This reads one header and downloads no image:
+
+```bash
+t=$(curl -s "https://auth.docker.io/token?service=registry.docker.io&scope=repository:library/postgres:pull" | python -c "import sys,json; print(json.load(sys.stdin)['token'])")
+curl -sI -H "Authorization: Bearer $t" -H "Accept: application/vnd.oci.image.index.v1+json"   https://registry-1.docker.io/v2/library/postgres/manifests/17 | grep -i docker-content-digest
+```
+
+Put it in `PG_IMAGE` (`postgres:17@sha256:...`), commit, and run the workflow by hand. The drill then tests that run's backup.
 
 Run it in Git Bash, from `parking-api`. Your local `.env` gives the other settings.
 
