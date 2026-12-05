@@ -57,6 +57,9 @@ class Profile(Base):
     # Until when a verified reset link lets this person set a new password, once
     # (POST /api/auth/password). A session alone can't change it (ASVS 6.2.3).
     password_reset_until: Mapped[datetime | None]
+    # When the account lost its last role in any building, or when the daily job first
+    # found it with none. Accounts with no role are deleted 30 days later (CR-13).
+    orphaned_at: Mapped[datetime | None]
     # Request hours, "no requests today", "your spot was booked" (on), "guest vacated" (off).
     notification_prefs: Mapped[dict[str, Any]] = mapped_column(
         server_default=sa.text("'{}'::jsonb")

@@ -10,6 +10,7 @@
 """Joining a building, invites and admin approval (design 7.2, 7.3, 8.7; tasks cycle 2)."""
 
 import threading
+import uuid
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -318,6 +319,47 @@ def test_reject_removes_the_request(
     assert held(db, spots, "12") == set()
     body = {"join_code": building.join_code, **CONTACT}
     assert client.post("/api/join", json=body, headers=bearer(resident.user_id)).status_code == 201
+
+
+def test_reject_forgets_the_contact_of_someone_with_no_other_building(
+    client: TestClient,
+    db: Session,
+    clock: Clock,
+    as_admin: dict[str, str],
+    resident: Profile,
+    building: Building,
+) -> None:
+    """CR-13: the name and phone go at once; the account goes 30 days later."""
+    make_member(db, building, resident, status=MemberStatus.PENDING)
+    assert act(client, as_admin, resident, "reject").status_code == 204
+    db.expire_all()
+    profile = db.get_one(Profile, resident.user_id)
+    assert (profile.full_name, profile.phone, profile.orphaned_at) == (None, None, clock.now)
+
+    body = {"join_code": building.join_code, **CONTACT}
+    assert client.post("/api/join", json=body, headers=bearer(resident.user_id)).status_code == 201
+    db.expire_all()
+    profile = db.get_one(Profile, resident.user_id)
+    assert (profile.full_name, profile.orphaned_at) == (CONTACT["full_name"], None)
+
+
+def test_reject_keeps_the_contact_of_a_member_of_another_building(
+    client: TestClient,
+    db: Session,
+    as_admin: dict[str, str],
+    resident: Profile,
+    building: Building,
+) -> None:
+    other = Building(name="Other", join_code=uuid.uuid4().hex[:8])
+    db.add(other)
+    db.commit()
+    make_member(db, other, resident)
+    make_member(db, building, resident, status=MemberStatus.PENDING)
+    assert act(client, as_admin, resident, "reject").status_code == 204
+    db.expire_all()
+    profile = db.get_one(Profile, resident.user_id)
+    assert (profile.full_name, profile.orphaned_at) == ("דנה כהן", None)
+    assert profile.phone is not None
 
 
 @pytest.mark.parametrize(

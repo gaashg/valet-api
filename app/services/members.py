@@ -68,6 +68,20 @@ def _set_status(role: Role, status: MemberStatus, now: datetime) -> None:
     role.status_changed_at = now
 
 
+def _forget_if_unattached(
+    db: Session, building_id: uuid.UUID, user_id: uuid.UUID, now: datetime
+) -> None:
+    """After a rejection: someone with no other building loses their name and phone at
+    once, and the account is deleted 30 days later (CR-13, design 6.6 item 4)."""
+    other = sa.select(Role.user_id).where(Role.user_id == user_id, Role.building_id != building_id)
+    if db.scalar(other.limit(1)) is not None:
+        return
+    profile = db.get_one(Profile, user_id)
+    profile.full_name = None
+    profile.phone = None
+    profile.orphaned_at = now
+
+
 def _lock_role(db: Session, building_id: uuid.UUID, user_id: uuid.UUID) -> Role | None:
     return db.scalar(
         sa.select(Role)
@@ -128,6 +142,7 @@ def join(
     role.role = MemberRole.RESIDENT
     _set_status(role, MemberStatus.PENDING, now)
     set_contact(profile, contact)
+    profile.orphaned_at = None
     for spot in chosen:
         assign(spot, profile.user_id, now)
     audit.record(
@@ -300,6 +315,7 @@ def accept_invite(
     if role.status != MemberStatus.ACTIVE:
         _set_status(role, MemberStatus.ACTIVE, now)
     set_contact(profile, contact)
+    profile.orphaned_at = None
     for spot in chosen:
         assign(spot, profile.user_id, now)
     invite.used_at = now
@@ -426,6 +442,7 @@ def change_status(
         for spot in spots_held_by(spots, user_id):
             unassign(spot, user_id)
         db.delete(role)
+        _forget_if_unattached(db, building_id, user_id, now)
     elif act == MemberAction.MAKE_ADMIN:
         role.role = MemberRole.BUILDING_ADMIN
     else:

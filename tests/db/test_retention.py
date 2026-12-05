@@ -34,8 +34,9 @@ from app.models import (
     Spot,
     SystemSetting,
 )
-from app.models.enums import BookingStatus, MemberStatus
-from app.services import retention
+from app.models.enums import BookingStatus, MemberRole, MemberStatus
+from app.services import members, retention
+from app.services.members import MemberAction
 from tests.db.conftest import Clock, make_member, make_profile
 from tests.db.notify_helpers import at, tick
 from tests.fake_gotrue import FakeGoTrue
@@ -388,4 +389,96 @@ def test_the_tick_removes_departed_residents_through_supabase_auth(
     clock.now = NOW
     assert tick(client)["purged"] == 1
     assert fake.paths() == [delete_path(resident)]
+    assert not exists(db, resident)
+
+
+# --- accounts with no role (CR-13) -------------------------------------------------------
+
+
+def orphaned(db: Session, user: Profile, days_ago: float) -> None:
+    user.orphaned_at = NOW - timedelta(days=days_ago)
+    db.commit()
+
+
+def orphaned_at(db: Session, user: Profile) -> datetime | None:
+    user_id = user.user_id
+    db.expire_all()
+    return db.get_one(Profile, user_id).orphaned_at
+
+
+def test_an_account_with_no_role_goes_30_days_after_it_lost_the_last_one(
+    db: Session, resident: Profile, fake: FakeGoTrue
+) -> None:
+    orphaned(db, resident, days_ago=30.01)
+    note(db, resident, None, days_ago=1)
+    assert retention.remove_orphans(db, NOW, lambda: fake.client) == 1
+    assert fake.paths() == [delete_path(resident)]
+    assert not exists(db, resident)
+    assert db.scalar(sa.select(sa.func.count()).select_from(Notification)) == 0
+
+
+def test_the_days_count_from_losing_the_role_not_from_signing_up(
+    db: Session, resident: Profile, fake: FakeGoTrue
+) -> None:
+    """Signed up long ago and never joined: the first run starts the clock."""
+    db.execute(
+        sa.update(Profile)
+        .where(Profile.user_id == resident.user_id)
+        .values(created_at=NOW - timedelta(days=400))
+    )
+    db.commit()
+    assert retention.remove_orphans(db, NOW, lambda: fake.client) == 0
+    assert orphaned_at(db, resident) == NOW
+    assert retention.remove_orphans(db, NOW + timedelta(days=29), lambda: fake.client) == 0
+    later = NOW + timedelta(days=30, minutes=10)
+    assert retention.remove_orphans(db, later, lambda: fake.client) == 1
+    assert not exists(db, resident)
+
+
+def test_a_rejected_applicant_goes_30_days_after_the_rejection(
+    db: Session, building: Building, resident: Profile, fake: FakeGoTrue
+) -> None:
+    admin = make_profile(db, "admin@example.org")
+    make_member(db, building, admin, role=MemberRole.BUILDING_ADMIN)
+    make_member(db, building, resident, status=MemberStatus.PENDING)
+    members.change_status(
+        db, building.id, admin.user_id, resident.user_id, MemberAction.REJECT, NOW
+    )
+    db.commit()
+    assert retention.remove_orphans(db, NOW + timedelta(days=29), lambda: fake.client) == 0
+    assert orphaned_at(db, resident) == NOW
+    assert retention.remove_orphans(db, NOW + timedelta(days=31), lambda: fake.client) == 1
+    assert fake.paths() == [delete_path(resident)]
+    assert exists(db, admin)
+
+
+def test_joining_again_stops_the_clock(
+    db: Session, building: Building, resident: Profile, fake: FakeGoTrue
+) -> None:
+    orphaned(db, resident, days_ago=40)
+    make_member(db, building, resident, status=MemberStatus.PENDING)
+    assert retention.remove_orphans(db, NOW, lambda: fake.client) == 0
+    assert exists(db, resident)
+    assert orphaned_at(db, resident) is None
+
+
+def test_the_system_admin_with_no_building_is_never_deleted(
+    db: Session, resident: Profile, fake: FakeGoTrue
+) -> None:
+    resident.is_system_admin = True
+    orphaned(db, resident, days_ago=400)
+    assert retention.remove_orphans(db, NOW, lambda: fake.client) == 0
+    assert fake.paths() == []
+    assert exists(db, resident)
+
+
+def test_orphans_wait_while_supabase_auth_is_down(
+    db: Session, resident: Profile, fake: FakeGoTrue
+) -> None:
+    orphaned(db, resident, days_ago=31)
+    fake.down = True
+    assert retention.remove_orphans(db, NOW, lambda: fake.client) == 0
+    assert exists(db, resident)
+    fake.down = False
+    assert retention.remove_orphans(db, NOW + timedelta(days=1), lambda: fake.client) == 1
     assert not exists(db, resident)

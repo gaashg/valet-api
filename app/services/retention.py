@@ -18,6 +18,8 @@ Once a day, in the first tick after 02:00 in Israel:
 - A resident who left more than 30 days ago is removed from the building. Someone left
   with no building at all is deleted: their Supabase Auth user, then their profile. The
   database removes their notifications with it and unlinks their old bookings.
+- An account with no role in any building is deleted 30 days after it lost its last one
+  (CR-13): a rejected applicant, or someone who signed up and never joined.
 
 Every tick also records that it ran, for the system admin's screen.
 
@@ -62,6 +64,7 @@ DAILY_KEY = "daily_jobs"  # value: the last local day the daily jobs ran, as an 
 DAILY_AFTER_HOUR = 2  # local time: a quiet hour, after the day's bookings ended
 DAILY_RETRY = timedelta(hours=1)  # after the daily jobs failed
 DEPARTED_DAYS = 30  # design 6.6 item 4
+ORPHAN_DAYS = 30  # design 6.6 item 4: accounts with no role (CR-13)
 
 ZONE = ZoneInfo(DEFAULT_TIMEZONE)
 
@@ -207,22 +210,75 @@ def remove_departed(db: Session, now: datetime, auth_admin: AuthAdmin) -> int:
             db.execute(sa.delete(Role).where(Role.user_id == user_id, departed))
             db.commit()
             continue
-        # Auth first: if it fails, nothing here changed, and tomorrow finds them again.
-        try:
-            auth_admin().admin_delete_user(user_id)
-        except RuntimeError:
-            pass  # Supabase Auth isn't set up here (local or tests): the profile only
-        except AuthServiceError as error:
-            if error.status_code != 404:  # 404: already gone
-                log.warning("departed: auth delete failed: %s", error.status_code)
-                continue
-        except AuthServiceUnavailable:
-            log.warning("departed: auth service unavailable")
+        outcome = _delete_account(db, user_id, auth_admin, "departed")
+        if outcome is None:
             break
-        db.execute(sa.delete(Profile).where(Profile.user_id == user_id))  # roles cascade
-        db.commit()
-        deleted += 1
+        deleted += outcome
     return deleted
+
+
+def remove_orphans(db: Session, now: datetime, auth_admin: AuthAdmin) -> int:
+    """Accounts with no role in any building are deleted ORPHAN_DAYS after they lost
+    their last one (CR-13). The time is ``profiles.orphaned_at``: a rejection sets it, and
+    this job sets it for an account it finds with no role and no time (one that signed up
+    and never joined). Joining again clears it. Returns how many were deleted."""
+    has_role = sa.exists().where(Role.user_id == Profile.user_id)
+    db.execute(
+        sa.update(Profile)
+        .where(has_role, Profile.orphaned_at.is_not(None))
+        .values(orphaned_at=None)
+    )
+    db.execute(
+        sa.update(Profile).where(~has_role, Profile.orphaned_at.is_(None)).values(orphaned_at=now)
+    )
+    db.commit()
+    due = sa.and_(
+        ~has_role,
+        Profile.orphaned_at < now - timedelta(days=ORPHAN_DAYS),
+        Profile.is_system_admin.is_(False),
+    )
+    deleted = 0
+    for user_id in sorted(db.scalars(sa.select(Profile.user_id).where(due))):
+        # Checked again under a lock: a join that commits first keeps the account, and one
+        # that comes later waits for this transaction, then finds no profile.
+        if (
+            db.scalar(
+                sa.select(Profile.user_id).where(Profile.user_id == user_id, due).with_for_update()
+            )
+            is None
+        ):
+            db.rollback()
+            continue
+        outcome = _delete_account(db, user_id, auth_admin, "orphans")
+        if outcome is None:
+            break
+        deleted += outcome
+    return deleted
+
+
+def _delete_account(
+    db: Session, user_id: uuid.UUID, auth_admin: AuthAdmin, job: str
+) -> bool | None:
+    """Delete the person's Supabase Auth user, then their profile, and commit. Roles,
+    notifications and the like go with the profile. True: deleted. False: Auth refused,
+    and tomorrow finds them again. None: Auth is down, so the job stops for today."""
+    # Auth first: if it fails, nothing here changed.
+    try:
+        auth_admin().admin_delete_user(user_id)
+    except RuntimeError:
+        pass  # Supabase Auth isn't set up here (local or tests): the profile only
+    except AuthServiceError as error:
+        if error.status_code != 404:  # 404: already gone
+            log.warning("%s: auth delete failed: %s", job, error.status_code)
+            db.rollback()
+            return False
+    except AuthServiceUnavailable:
+        log.warning("%s: auth service unavailable", job)
+        db.rollback()
+        return None
+    db.execute(sa.delete(Profile).where(Profile.user_id == user_id))
+    db.commit()
+    return True
 
 
 def daily(db: Session, now: datetime, auth_admin: AuthAdmin) -> int:
@@ -231,7 +287,11 @@ def daily(db: Session, now: datetime, auth_admin: AuthAdmin) -> int:
     if not claim_daily(db, now):
         return 0
     try:
-        return purge(db, now) + remove_departed(db, now, auth_admin)
+        return (
+            purge(db, now)
+            + remove_departed(db, now, auth_admin)
+            + remove_orphans(db, now, auth_admin)
+        )
     except Exception:
         db.rollback()
         release_daily(db, now)
