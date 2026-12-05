@@ -41,7 +41,7 @@ All of this uses `gpg` from Git for Windows, in Git Bash. Nothing needs to be do
 
 4. Put the database address in the repo as a **secret**.
    - Go to Settings → Secrets and variables → Actions → Secrets.
-   - Make `BACKUP_DATABASE_URL`, with the **Session pooler** string (port 5432, with `?sslmode=require`), the same one as the local `.env`. GitHub's runners have no IPv6, so the direct connection doesn't work. The Transaction pooler (6543) can't run `pg_dump`.
+   - Make `BACKUP_DATABASE_URL`, with the production project's **Session pooler** string (port 5432, with `?sslmode=require`). Not the dev one in the local `.env`. GitHub's runners have no IPv6, so the direct connection doesn't work. The Transaction pooler (6543) can't run `pg_dump`.
    - A read-only role can't do this job. Every table has RLS on, and only the tables' owner can dump them.
 
 5. Run the workflow by hand once.
