@@ -129,6 +129,7 @@ def test_me_shows_pending_membership_and_spots(
 ) -> None:
     make_member(db, building, resident, MemberStatus.PENDING)
     assign(spots[1], resident.user_id, LONG_AGO)
+    building.settings = {"max_booking_minutes": 240}
     db.commit()
     body = client.get("/api/me", headers=bearer(resident.user_id)).json()
     assert body["memberships"] == [
@@ -138,6 +139,8 @@ def test_me_shows_pending_membership_and_spots(
             "role": "resident",
             "status": "pending",
             "spots": ["12"],
+            # The building's own value, and the defaults for the rest (web CR-2).
+            "limits": {"max_booking_minutes": 240, "max_days_ahead": 14, "max_future_bookings": 4},
         }
     ]
 

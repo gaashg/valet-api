@@ -27,12 +27,21 @@ from app.timeslots import Now
 router = APIRouter(tags=["me"])
 
 
+class BookingLimitsOut(BaseModel):
+    """The building's booking limits (design 7.1), so the app's default windows fit them."""
+
+    max_booking_minutes: int
+    max_days_ahead: int
+    max_future_bookings: int
+
+
 class MembershipOut(BaseModel):
     building_id: uuid.UUID
     building_name: str
     role: MemberRole
     status: MemberStatus
     spots: list[str]
+    limits: BookingLimitsOut
 
 
 class MeOut(BaseModel):
@@ -61,12 +70,18 @@ def stored_theme(value: str | None) -> Theme:
 
 def membership_out(db: Session, role: Role, building: Building) -> MembershipOut:
     spots = spots_held_by(building_spots(db, building.id), role.user_id)
+    settings = building.building_settings()
     return MembershipOut(
         building_id=building.id,
         building_name=building.name,
         role=role.role,
         status=role.status,
         spots=spot_numbers(spots),
+        limits=BookingLimitsOut(
+            max_booking_minutes=settings.max_booking_minutes,
+            max_days_ahead=settings.max_days_ahead,
+            max_future_bookings=settings.max_future_bookings,
+        ),
     )
 
 
