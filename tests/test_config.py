@@ -78,6 +78,14 @@ def test_empty_value_in_the_env_file_is_unset(
     assert settings.app_base_url == Settings.model_fields["app_base_url"].default
 
 
+def test_tests_never_read_the_env_file(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A developer's .env holds real secrets. Tests blank GMAIL_*, and a blank means
+    unset, so a read .env would fill it with the real address (tests/conftest.py)."""
+    (tmp_path / ".env").write_text("GMAIL_ADDRESS=real@example.org", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    assert Settings().gmail_address is None  # type: ignore[call-arg]
+
+
 def _production(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("ENVIRONMENT", "production")
     monkeypatch.setenv("GMAIL_ADDRESS", "sender@example.invalid")

@@ -47,6 +47,14 @@ _TEST_ENV = {
 # Override anything from the shell, so tests never pick up real secrets.
 os.environ.update(_TEST_ENV)
 
+# And never read .env: a blank value above means "unset", which pydantic-settings would
+# fill from a developer's .env, real Gmail, push and Telegram secrets included. This
+# covers the e2e server too, which imports this file.
+from app.config import DatabaseSettings, Settings  # noqa: E402
+
+for _settings in (DatabaseSettings, Settings):
+    _settings.model_config["env_file"] = None
+
 
 import pytest  # noqa: E402  (after the environment is set)
 
