@@ -384,12 +384,24 @@ def _claim_one(
     )
 
 
-def _failed(db: Session, row_id: uuid.UUID, error: Exception) -> None:
-    """Record a delivery that raised: a try like any failed one, or the end of it."""
+def _failed(
+    db: Session, condition: sa.ColumnElement[bool], row_id: uuid.UUID, error: Exception
+) -> None:
+    """Record a delivery that raised: a try like any failed one, or the end of it.
+
+    The rollback released the row's lock, so another sender may have claimed it since,
+    and even sent it. Claim it again on the same terms first: if it's taken or no longer
+    due, it isn't ours to record (CR-6, coder-response-3)."""
     log.error("delivering a notification failed (%s)", type(error).__name__)
-    record = dict(
-        db.scalar(sa.select(Notification.delivery).where(Notification.id == row_id)) or {}
-    )
+    claimed = db.execute(
+        sa.select(Notification.delivery)
+        .where(condition, Notification.id == row_id)
+        .with_for_update(skip_locked=True)
+    ).first()
+    if claimed is None:
+        db.rollback()
+        return
+    record = dict(claimed.delivery or {})
     record["tries"] = record.get("tries", 0) + 1
     final = isinstance(error, Unreadable) or record["tries"] >= MAX_TRIES
     record["state"] = "done" if final else "retry"
@@ -422,7 +434,7 @@ def _deliver_each(db: Session, condition: sa.ColumnElement[bool], limit: int, no
                 db.commit()
             except Exception as error:
                 db.rollback()
-                _failed(db, row_id, error)
+                _failed(db, condition, row_id, error)
     return len(tried)
 
 

@@ -441,6 +441,50 @@ def test_each_row_is_committed_before_the_next(
     assert len(channels.push_service.to(device)) == 5
 
 
+def test_a_failure_does_not_undo_another_senders_success(
+    client: TestClient,
+    clock: Clock,
+    db: Session,
+    people: dict,
+    channels: FakeChannels,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A send raises, and between its rollback and the failure record another sender
+    claims the row and sends it. The record mustn't overwrite that, or the row is sent
+    again (CR-6)."""
+    device = subscribe(client, people["owner7"])
+    assert channels.channels.push is not None
+    notify(db, people["owner7"].user_id, "test", {}, building_id=None, now=at(0))
+    db.commit()
+    db.info.pop(OUTBOX, None)
+    db.expire_all()
+    real_send = channels.channels.push.send
+    real_rollback = db.rollback
+    failing = [True]
+
+    def flaky(*args, **kwargs):
+        if failing[0]:
+            raise RuntimeError("push service down")
+        return real_send(*args, **kwargs)
+
+    def rollback_then_other_sender() -> None:
+        real_rollback()
+        if failing[0]:
+            failing[0] = False
+            with Session(db.get_bind(), expire_on_commit=False) as other:
+                assert notifications.deliver_due(other, at(1)) == 1
+
+    with monkeypatch.context() as patch:
+        patch.setattr(channels.channels.push, "send", flaky)
+        patch.setattr(db, "rollback", rollback_then_other_sender)
+        notifications.deliver_due(db, at(1))
+    db.rollback()
+    [row] = rows(db)
+    assert row.delivery == {"push": "sent", "tries": 1, "state": "done"}
+    assert notifications.deliver_due(db, at(2)) == 0
+    assert len(channels.push_service.to(device)) == 1
+
+
 def test_a_row_that_does_not_render_is_skipped(
     client: TestClient, clock: Clock, db: Session, people: dict, channels: FakeChannels
 ) -> None:
