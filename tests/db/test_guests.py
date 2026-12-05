@@ -556,7 +556,7 @@ def test_guessing_links_is_slowed_down(
     assert error(blocked) == (429, "RATE_LIMITED")
     assert blocked.headers["retry-after"] == "600"
     elsewhere = client.post(
-        "/api/pass/view", json={"token": token}, headers={"x-forwarded-for": "203.0.113.9"}
+        "/api/pass/view", json={"token": token}, headers={"x-real-ip": "203.0.113.9"}
     )
     assert elsewhere.status_code == 200
 

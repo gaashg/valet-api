@@ -163,11 +163,11 @@ def test_one_email_blocked_leaves_others_alone(
 
 def test_many_emails_from_one_address(client: TestClient, db: Session, gotrue: FakeGoTrue) -> None:
     account(db, gotrue)
-    here = {"headers": {"x-forwarded-for": "203.0.113.5"}}
+    here = {"headers": {"x-real-ip": "203.0.113.5"}}
     for n in range(10):
         fail_logins(client, 5, f"guess{n}@example.org", **here)
     assert login(client, **here).status_code == 429
-    assert login(client, headers={"x-forwarded-for": "198.51.100.9"}).status_code == 200
+    assert login(client, headers={"x-real-ip": "198.51.100.9"}).status_code == 200
 
 
 def test_wrong_codes_count_with_wrong_passwords(
@@ -236,7 +236,7 @@ def test_five_emails_an_hour_per_address(
 
 
 def test_twenty_emails_an_hour_from_one_address(client: TestClient, gotrue: FakeGoTrue) -> None:
-    here = {"headers": {"x-forwarded-for": "203.0.113.5"}}
+    here = {"headers": {"x-real-ip": "203.0.113.5"}}
     for n in range(20):
         sent = client.post("/api/auth/magic-link", json={"email": f"p{n}@example.org"}, **here)
         assert sent.status_code == 202
@@ -249,7 +249,7 @@ def test_twenty_emails_an_hour_from_one_address(client: TestClient, gotrue: Fake
 
 def test_no_email_or_address_is_stored(client: TestClient, db: Session, gotrue: FakeGoTrue) -> None:
     account(db, gotrue)
-    login(client, EMAIL, WRONG, headers={"x-forwarded-for": "203.0.113.5"})
+    login(client, EMAIL, WRONG, headers={"x-real-ip": "203.0.113.5"})
     client.post("/api/auth/magic-link", json={"email": EMAIL})
     keys = list(db.scalars(sa.select(RateHit.key)))
     assert len(keys) == 4

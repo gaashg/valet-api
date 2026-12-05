@@ -39,7 +39,6 @@ public_router = APIRouter(
 )
 
 # The plan image link on the guest page lasts 10 minutes (design 7.10 item 4).
-PLAN_LINK_SECONDS = 600
 
 Token = Annotated[str, Field(min_length=1, max_length=64)]
 
@@ -199,7 +198,7 @@ def _plans_out(plans: list[service.Plan], storage: StorageClient | None) -> list
     links: dict[str, str] = {}
     if plans and storage is not None:
         try:
-            links = storage.signed_urls([p.image_path for p in plans], PLAN_LINK_SECONDS)
+            links = storage.signed_urls([p.image_path for p in plans])
         except StorageUnavailable as error:
             log.warning("signing guest plan links failed (%s)", error.status_code)
     return [

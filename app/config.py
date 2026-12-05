@@ -115,8 +115,16 @@ class Settings(DatabaseSettings):
     # Telegram sends it back in a header with every update (setWebhook's secret_token).
     telegram_webhook_secret: SecretStr | None = Field(default=None, min_length=32)
 
+    # The header that holds the visitor's address, for the per-address limits (CR-20).
+    # Vercel sets x-real-ip itself, so a client can't fake it there. Anywhere else a
+    # client can send any header, so the default there is "none": the socket address.
+    # Set a header only behind a proxy that overwrites it.
+    client_ip_header: Literal["x-real-ip", "x-vercel-forwarded-for", "none"] | None = None
+
     # Set by Vercel itself: "production", "preview" or "development". Never set by hand.
     vercel_env: str | None = None
+    # Set by Vercel itself to "1" in its functions.
+    vercel: str | None = None
 
     @model_validator(mode="after")
     def _production_needs_everything(self) -> "Settings":
@@ -137,6 +145,12 @@ class Settings(DatabaseSettings):
                 # A malformed secret fails at startup, not at the first email.
                 parse_secret(self.send_email_hook_secret.get_secret_value())
         return self
+
+    @property
+    def address_header(self) -> str | None:
+        """The header to read the visitor's address from, or None for the socket address."""
+        chosen = self.client_ip_header or ("x-real-ip" if self.vercel else "none")
+        return None if chosen == "none" else chosen
 
     @property
     def supabase_auth_url(self) -> str | None:

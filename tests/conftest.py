@@ -41,6 +41,8 @@ _TEST_ENV = {
     "TELEGRAM_BOT_TOKEN": "",
     "TELEGRAM_BOT_USERNAME": "",
     "TELEGRAM_WEBHOOK_SECRET": "test-telegram-webhook-secret-0123456789",
+    # As on Vercel: tests give each caller an address in X-Real-IP.
+    "CLIENT_IP_HEADER": "x-real-ip",
 }
 # Override anything from the shell, so tests never pick up real secrets.
 os.environ.update(_TEST_ENV)

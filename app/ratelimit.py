@@ -21,6 +21,7 @@ from collections.abc import Callable
 
 from fastapi import Request
 
+from app.config import get_settings
 from app.errors import ApiError
 
 MAX_KEYS = 10_000  # forget the oldest addresses past this, so memory stays bounded
@@ -65,10 +66,11 @@ class RateLimiter:
 
 
 def client_address(request: Request) -> str:
-    """The caller's address. Vercel sets x-forwarded-for; its first entry is the client."""
-    forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
+    """The caller's address: from the header the platform sets (CLIENT_IP_HEADER), else
+    the socket's. Never from a header a client controls (CR-20)."""
+    header = get_settings().address_header
+    if header and (value := request.headers.get(header)):
+        return value.split(",")[0].strip()
     return request.client.host if request.client else "unknown"
 
 

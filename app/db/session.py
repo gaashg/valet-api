@@ -12,17 +12,30 @@ from functools import cache
 
 import sqlalchemy as sa
 from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.pool import NullPool
 
 from app.config import get_settings
 
+TRANSACTION_POOLER_PORT = 6543  # Supabase's transaction pooler (production, CR-22)
 
-def create_db_engine(url: str) -> sa.Engine:
+
+def create_db_engine(url: str, *, pool_size: int = 2, max_overflow: int = 3) -> sa.Engine:
+    # Supabase's transaction pooler cannot keep server-side prepared statements, and
+    # psycopg 3 prepares a query automatically after 5 runs. Turn that off.
+    connect_args = {"prepare_threshold": None}
+    if sa.make_url(url).port == TRANSACTION_POOLER_PORT:
+        # The pooler pools on its side. A pool here too would keep idle connections in
+        # every warm function instance, against the free tier's client limit, and a
+        # pre-ping proves little when the server connection changes per transaction.
+        return sa.create_engine(url, poolclass=NullPool, connect_args=connect_args)
+    # A direct connection or a session pooler: a small pool, checked before use.
     return sa.create_engine(
         url,
+        pool_size=pool_size,
+        max_overflow=max_overflow,
+        pool_recycle=300,
         pool_pre_ping=True,
-        # Supabase's transaction pooler cannot keep server-side prepared statements, and
-        # psycopg 3 prepares a query automatically after 5 runs. Turn that off.
-        connect_args={"prepare_threshold": None},
+        connect_args=connect_args,
     )
 
 

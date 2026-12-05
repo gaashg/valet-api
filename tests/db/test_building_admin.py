@@ -9,6 +9,8 @@
 
 """Building admin screens: spots, settings, the building code, plans (design 7.1, 7.2)."""
 
+import json
+
 import httpx
 import pytest
 import sqlalchemy as sa
@@ -378,6 +380,10 @@ def test_upload_a_plan(
     assert path.startswith(f"{building.id}/") and path.endswith(".png")
     assert ctype == "image/png"
     assert db.scalars(sa.select(ParkingMap)).one().image_path == path
+    # The list signs the same 10-minute links as the guest page (design 6.2, CR-18).
+    assert client.get("/api/admin/maps", headers=as_admin).status_code == 200
+    signs = [c for c in storage.calls if "/object/sign" in c.url.path]
+    assert {json.loads(c.content)["expiresIn"] for c in signs} == {600}
 
 
 def test_replacing_a_plan_keeps_marked_spots_and_deletes_the_old_image(

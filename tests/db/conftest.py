@@ -99,7 +99,8 @@ def pg_url(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
 
 @pytest.fixture(scope="session")
 def engine(pg_url: str) -> Iterator[sa.Engine]:
-    engine = create_db_engine(pg_url)
+    # The race tests hold up to 30 connections at once.
+    engine = create_db_engine(pg_url, pool_size=5, max_overflow=40)
     migrate(engine)
     yield engine
     engine.dispose()

@@ -20,7 +20,7 @@ import httpx
 from app.config import get_settings
 
 TIMEOUT_SECONDS = 15.0
-SIGNED_URL_SECONDS = 60 * 60
+SIGNED_URL_SECONDS = 10 * 60  # design 6.2: every plan link, the admin's and the guest's
 MAX_IMAGE_BYTES = 4 * 1024 * 1024  # Vercel functions accept bodies up to 4.5 MB
 IMAGE_TYPES = ("image/png", "image/jpeg", "image/webp")
 

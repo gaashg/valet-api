@@ -57,7 +57,8 @@ class MapOut(BaseModel):
     floor: str
     width: int
     height: int
-    # A signed link that expires after an hour. Null if storage didn't answer.
+    # A signed link that expires after 10 minutes (design 6.2); the editor fetches the
+    # maps again when it has expired. Null if storage didn't answer.
     image_url: str | None
     spots: list[MapSpotOut]
 

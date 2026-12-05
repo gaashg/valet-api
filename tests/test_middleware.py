@@ -13,10 +13,11 @@ import asyncio
 import logging
 
 import pytest
-from fastapi import FastAPI, Response
+from fastapi import FastAPI, Request, Response
 from fastapi.testclient import TestClient
 
-from app import middleware
+from app import middleware, ratelimit
+from app.config import Settings
 from app.errors import install_error_handlers
 from app.main import app as real_app
 from app.ratelimit import RateLimiter
@@ -92,7 +93,7 @@ def test_too_many_requests_from_one_address(monkeypatch: pytest.MonkeyPatch) -> 
     assert blocked.headers["retry-after"] == "300"
     assert blocked.headers["x-content-type-options"] == "nosniff"
     # Another address isn't affected.
-    other = client.get("/api/thing", headers={"x-forwarded-for": "198.51.100.7"})
+    other = client.get("/api/thing", headers={"x-real-ip": "198.51.100.7"})
     assert other.status_code == 200
 
 
@@ -138,3 +139,29 @@ def test_the_frameworks_own_errors_use_the_error_model() -> None:
     response = client.delete("/api/health")
     assert (response.status_code, response.json()["code"]) == (405, "METHOD_NOT_ALLOWED")
     assert "GET" in response.headers["allow"]
+
+
+# --- Which address counts (CR-20) ------------------------------------------------------
+
+SPOOFED = {"x-forwarded-for": "198.51.100.1", "x-real-ip": "198.51.100.2"}
+
+
+def _address(monkeypatch: pytest.MonkeyPatch, headers: dict[str, str], **settings: str) -> str:
+    chosen = Settings(**settings)  # type: ignore[arg-type]
+    monkeypatch.setattr(ratelimit, "get_settings", lambda: chosen)
+    raw = [(name.encode(), value.encode()) for name, value in headers.items()]
+    request = Request({"type": "http", "headers": raw, "client": ("192.0.2.7", 5000)})
+    return ratelimit.client_address(request)
+
+
+def test_off_vercel_the_socket_address_counts(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert _address(monkeypatch, SPOOFED, client_ip_header="", vercel="") == "192.0.2.7"
+
+
+def test_on_vercel_its_own_header_counts(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert _address(monkeypatch, SPOOFED, client_ip_header="", vercel="1") == "198.51.100.2"
+    chosen = {"client_ip_header": "x-vercel-forwarded-for", "vercel": "1"}
+    headers = SPOOFED | {"x-vercel-forwarded-for": "203.0.113.3, 10.0.0.1"}
+    assert _address(monkeypatch, headers, **chosen) == "203.0.113.3"
+    # Without the header, the socket address.
+    assert _address(monkeypatch, {}, client_ip_header="x-real-ip") == "192.0.2.7"
