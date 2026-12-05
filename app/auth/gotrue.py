@@ -37,10 +37,14 @@ LogoutScope = Literal["local", "global", "others"]
 class AuthServiceError(Exception):
     """Supabase Auth answered with an error. ``error_code`` is Supabase's code, if any."""
 
-    def __init__(self, status_code: int, error_code: str | None) -> None:
+    def __init__(
+        self, status_code: int, error_code: str | None, retry_after: int | None = None
+    ) -> None:
         super().__init__(f"{status_code} {error_code}")
         self.status_code = status_code
         self.error_code = error_code
+        # Seconds, from a 429's Retry-After header, if Supabase sent one.
+        self.retry_after = retry_after
 
 
 class AuthServiceUnavailable(Exception):
@@ -110,7 +114,9 @@ class GoTrueClient:
         if response.status_code >= 500:
             raise AuthServiceUnavailable
         if response.status_code >= 400:
-            raise AuthServiceError(response.status_code, _error_code(response))
+            raise AuthServiceError(
+                response.status_code, _error_code(response), _retry_after(response)
+            )
         return response.json() if response.content else {}
 
     # --- admin (secret key) ---------------------------------------------------------
@@ -212,6 +218,12 @@ def _error_code(response: httpx.Response) -> str | None:
         return None
     code = body.get("error_code") or body.get("code") or body.get("error")
     return str(code) if code is not None else None
+
+
+def _retry_after(response: httpx.Response) -> int | None:
+    """Retry-After in seconds. The date form isn't used by Supabase, so it reads as unset."""
+    value = response.headers.get("retry-after", "").strip()
+    return int(value) if value.isdigit() else None
 
 
 @cache

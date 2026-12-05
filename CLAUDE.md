@@ -54,6 +54,8 @@ app/
                    taken" reports; parking_requests: asking the building for spots;
                    guests: guest links, "חניתי כאן" and "פיניתי" without an account;
                    attempts: login, code and auth-email limits, counted in rate_hits;
+                   auth_hold: after Supabase Auth's 429, login and codes answer 429 for
+                   every email until it ends;
                    deletion: a person deleting their own account; rotation: moving
                    stored values onto the newest key; locking: the order every
                    transaction locks rows in, read it before adding a FOR UPDATE;

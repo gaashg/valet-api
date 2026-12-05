@@ -109,7 +109,7 @@ def test_a_success_is_not_counted_and_keeps_earlier_failures(
 
 @pytest.mark.parametrize("trouble", ["down", "busy", "unconfirmed"])
 def test_answers_that_say_nothing_about_the_password_use_no_tries(
-    client: TestClient, db: Session, gotrue: FakeGoTrue, trouble: str
+    client: TestClient, db: Session, gotrue: FakeGoTrue, clock: Clock, trouble: str
 ) -> None:
     account(db, gotrue)
     if trouble == "unconfirmed":
@@ -119,8 +119,11 @@ def test_answers_that_say_nothing_about_the_password_use_no_tries(
         if trouble == "down":
             gotrue.down = True
         elif trouble == "busy":
+            # After the first, Supabase isn't asked until the pause ends (CR-3).
             gotrue.fail["/token"] = (429, {"error_code": "over_request_rate_limit"})
         assert login(client).status_code == expected
+    gotrue.fail.clear()
+    clock.now += timedelta(minutes=2)
     gotrue.down = False
     gotrue.users[next(iter(gotrue.users))].confirmed = True
     assert login(client).status_code == 200

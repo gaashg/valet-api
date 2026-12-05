@@ -65,8 +65,9 @@ class FakeGoTrue:
         self.calls: list[Call] = []
         self.emails: list[SentEmail] = []
         self.refresh_tokens: dict[str, str] = {}
-        # Path -> (status, body): the next call to that path fails this way.
-        self.fail: dict[str, tuple[int, dict[str, Any]]] = {}
+        # Path -> (status, body) or (status, body, headers): the next call to that path
+        # fails this way.
+        self.fail: dict[str, tuple[Any, ...]] = {}
         self.down = False
         base_url = get_settings().supabase_auth_url or ""
         self.prefix = httpx.URL(base_url).path
@@ -96,8 +97,8 @@ class FakeGoTrue:
         if self.down:
             raise httpx.ConnectTimeout("down", request=request)
         if path in self.fail:
-            status, error = self.fail.pop(path)
-            return httpx.Response(status, json=error)
+            status, error, *headers = self.fail.pop(path)
+            return httpx.Response(status, json=error, headers=headers[0] if headers else None)
         if path.startswith("/admin/users/"):
             route = (request.method, "/admin/users/{id}")
         elif path.startswith("/factors/"):

@@ -261,6 +261,60 @@ def test_login_rate_limited_by_supabase(
     assert code(response) == "RATE_LIMITED"
 
 
+LIMITED = (429, {"error_code": "over_request_rate_limit"})
+
+
+def test_supabase_limit_answers_429_for_every_email_until_it_ends(
+    client: TestClient, db: Session, gotrue: FakeGoTrue, clock: Clock
+) -> None:
+    """CR-3: while Supabase limits sign-ins, an unknown email looks like a known one."""
+    signed_up(db, gotrue, EMAIL, confirmed=True)
+    gotrue.fail["/token"] = (*LIMITED, {"Retry-After": "120"})
+    assert code(client.post("/api/auth/login", json={"email": EMAIL, "password": PASSWORD})) == (
+        "RATE_LIMITED"
+    )
+    calls = len(gotrue.calls)
+    unknown = {"email": "nobody@example.org", "password": PASSWORD}
+    known = {"email": EMAIL, "password": PASSWORD}
+    assert code(client.post("/api/auth/login", json=unknown)) == "RATE_LIMITED"
+    assert code(client.post("/api/auth/login", json=known)) == "RATE_LIMITED"
+    assert len(gotrue.calls) == calls  # Supabase isn't asked during the pause
+
+    clock.now += timedelta(seconds=121)
+    assert code(client.post("/api/auth/login", json=unknown)) == "INVALID_CREDENTIALS"
+    assert client.post("/api/auth/login", json=known).status_code == 200
+
+
+def test_supabase_limit_without_retry_after_pauses_a_minute(
+    client: TestClient, db: Session, gotrue: FakeGoTrue, clock: Clock
+) -> None:
+    signed_up(db, gotrue, EMAIL, confirmed=True)
+    gotrue.fail["/token"] = LIMITED
+    client.post("/api/auth/login", json={"email": EMAIL, "password": PASSWORD})
+    unknown = {"email": "nobody@example.org", "password": PASSWORD}
+    clock.now += timedelta(seconds=59)
+    assert code(client.post("/api/auth/login", json=unknown)) == "RATE_LIMITED"
+    clock.now += timedelta(seconds=2)
+    assert code(client.post("/api/auth/login", json=unknown)) == "INVALID_CREDENTIALS"
+
+
+def test_supabase_limit_on_a_typed_code_pauses_codes_too(
+    client: TestClient, gotrue: FakeGoTrue, clock: Clock
+) -> None:
+    client.post("/api/auth/signup", json={"email": EMAIL, "password": PASSWORD})
+    sent = gotrue.last_email()
+    gotrue.fail["/verify"] = LIMITED
+    typed = {"type": "signup", "email": EMAIL, "code": sent.code}
+    assert code(client.post("/api/auth/verify", json=typed)) == "RATE_LIMITED"
+    unknown = {"type": "signup", "email": "nobody@example.org", "code": "000000"}
+    assert code(client.post("/api/auth/verify", json=unknown)) == "RATE_LIMITED"
+    login = {"email": "nobody@example.org", "password": PASSWORD}
+    assert code(client.post("/api/auth/login", json=login)) == "RATE_LIMITED"
+    clock.now += timedelta(minutes=2)
+    assert code(client.post("/api/auth/verify", json=unknown)) == "INVALID_LINK"
+    assert client.post("/api/auth/verify", json=typed).status_code == 200
+
+
 def test_login_when_supabase_is_down(client: TestClient, db: Session, gotrue: FakeGoTrue) -> None:
     signed_up(db, gotrue, EMAIL, confirmed=True)
     gotrue.down = True
@@ -275,6 +329,25 @@ def test_refresh(client: TestClient, db: Session, gotrue: FakeGoTrue) -> None:
     assert response.status_code == 200
     again = client.post("/api/auth/refresh", json={"refresh_token": login["refresh_token"]})
     assert code(again) == "UNAUTHENTICATED"
+
+
+def test_refresh_rate_limited_is_not_a_logout(
+    client: TestClient, db: Session, gotrue: FakeGoTrue
+) -> None:
+    signed_up(db, gotrue, EMAIL, confirmed=True)
+    login = client.post("/api/auth/login", json={"email": EMAIL, "password": PASSWORD}).json()
+    gotrue.fail["/token"] = (429, {"error_code": "over_request_rate_limit"})
+    response = client.post("/api/auth/refresh", json={"refresh_token": login["refresh_token"]})
+    assert response.status_code == 429
+    assert code(response) == "RATE_LIMITED"
+
+
+def test_refresh_when_supabase_is_down(client: TestClient, db: Session, gotrue: FakeGoTrue) -> None:
+    signed_up(db, gotrue, EMAIL, confirmed=True)
+    login = client.post("/api/auth/login", json={"email": EMAIL, "password": PASSWORD}).json()
+    gotrue.down = True
+    response = client.post("/api/auth/refresh", json={"refresh_token": login["refresh_token"]})
+    assert response.status_code == 503
 
 
 # --- emails that must not reveal who has an account ---------------------------------

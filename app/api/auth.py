@@ -20,7 +20,7 @@ who lives in the building.
 import logging
 import uuid
 from collections.abc import Callable
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Annotated, Literal
 
 import jwt
@@ -41,7 +41,7 @@ from app.errors import ApiError, error_responses
 from app.models import Profile
 from app.ratelimit import client_address
 from app.security.runtime import get_email_hasher
-from app.services import attempts
+from app.services import attempts, auth_hold
 from app.services.accounts import MAX_EMAIL_LENGTH, alias_of, clean_email, find_profile
 from app.strings import APP_NAME
 from app.timefloor import start_floor
@@ -314,6 +314,7 @@ def recover(body: EmailIn, request: Request, db: DbSession, gotrue: GoTrue, now:
 def login(body: LoginIn, request: Request, db: DbSession, gotrue: GoTrue, now: Now) -> SessionOut:
     with attempts.counted(db, _login_hits(request, body.email), now, "INVALID_CREDENTIALS"):
         start_floor(request, get_settings().auth_login_floor_seconds)
+        _refuse_while_held(db, now)
         alias = _alias_or_none(db, body.email)
         if alias is None:
             raise ApiError(401, "INVALID_CREDENTIALS")
@@ -324,6 +325,7 @@ def login(body: LoginIn, request: Request, db: DbSession, gotrue: GoTrue, now: N
             if error.error_code == "email_not_confirmed":
                 raise ApiError(403, "EMAIL_NOT_CONFIRMED") from None
             if error.status_code == 429:
+                auth_hold.hold(db, now, error.retry_after)
                 raise ApiError(429, "RATE_LIMITED") from None
             raise ApiError(401, "INVALID_CREDENTIALS") from None
         except AuthServiceUnavailable:
@@ -332,11 +334,17 @@ def login(body: LoginIn, request: Request, db: DbSession, gotrue: GoTrue, now: N
     return SessionOut.of(session)
 
 
-@router.post("/refresh", response_model=SessionOut, responses=error_responses(401, 503))
+@router.post("/refresh", response_model=SessionOut, responses=error_responses(401, 429, 503))
 def refresh(body: RefreshIn, gotrue: GoTrue) -> SessionOut:
+    """Only an answer that the refresh token is bad is 401: the app logs out on it.
+
+    A rate limit is 429 and an outage is 503, so a passing failure keeps the session (web CR-3).
+    """
     try:
         return SessionOut.of(gotrue.refresh(body.refresh_token))
-    except AuthServiceError:
+    except AuthServiceError as error:
+        if error.status_code == 429:
+            raise ApiError(429, "RATE_LIMITED") from None
         raise ApiError(401, "UNAUTHENTICATED") from None
     except AuthServiceUnavailable:
         raise _unavailable() from None
@@ -356,21 +364,40 @@ def verify(
     else:
         with attempts.counted(db, _login_hits(request, body.email), now, "INVALID_LINK"):
             start_floor(request, get_settings().auth_login_floor_seconds)
+            _refuse_while_held(db, now)
             alias = _alias_or_none(db, body.email)
             if alias is None:
                 raise ApiError(400, "INVALID_LINK")
-            session = _verifying(gotrue.verify_code, body.type, alias, body.code)
+            session = _verifying(
+                gotrue.verify_code,
+                body.type,
+                alias,
+                body.code,
+                on_busy=lambda error: auth_hold.hold(db, now, error.retry_after),
+            )
     if body.type == "recovery" and (profile := db.get(Profile, session.user_id)) is not None:
         profile.password_reset_until = now + RESET_WINDOW
     db.commit()
     return SessionOut.of(session)
 
 
-def _verifying(call: Callable[..., AuthSession], *args: str) -> AuthSession:
+def _refuse_while_held(db: DbSession, now: datetime) -> None:
+    """While Supabase limits sign-ins, every email gets 429, known or not (CR-3)."""
+    if auth_hold.held(db, now):
+        raise ApiError(429, "RATE_LIMITED")
+
+
+def _verifying(
+    call: Callable[..., AuthSession],
+    *args: str,
+    on_busy: Callable[[AuthServiceError], None] | None = None,
+) -> AuthSession:
     try:
         return call(*args)
     except AuthServiceError as error:
         if error.status_code == 429:
+            if on_busy is not None:
+                on_busy(error)
             raise ApiError(429, "RATE_LIMITED") from None
         raise ApiError(400, "INVALID_LINK") from None
     except AuthServiceUnavailable:
