@@ -11,7 +11,7 @@
 
 It runs inside the action that made them leave: a "replace" invite that was accepted, or
 the admin's "עזב". The caller holds every spot of the building locked (the lock order in
-``app.services.members``), so the bookings and windows below can't change meanwhile.
+``app.services.locking``), so the bookings and windows below can't change meanwhile.
 
 1. Their future bookings are cancelled, and their guest links stop working.
 2. Their open parking requests close.

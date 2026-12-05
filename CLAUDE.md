@@ -56,7 +56,11 @@ app/
                    attempts: login, code and auth-email limits, counted in rate_hits;
                    deletion: a person deleting their own account; rotation: moving
                    stored values onto the newest key; locking: the order every
-                   transaction locks rows in, read it before adding a FOR UPDATE)
+                   transaction locks rows in, read it before adding a FOR UPDATE;
+                   departure: a resident leaves (tenant change); deactivation: a
+                   spot turned off or on; building_messages: the admin's messages;
+                   retention: the daily deletions, departed residents and accounts
+                   with no building; mail_budget: the day's email cap)
   notify/          channel senders: Web Push by hand (RFC 8291/8292), the Telegram
                    bot, get_channels(); messages.py renders a notification's text
   timeslots.py     the clock (get_now, which tests replace), 10-minute slots, interval
@@ -93,6 +97,8 @@ Notifications:
 - A channel without its settings is off (`get_channels()`). Tests always use `tests/fake_channels.py`.
 
 CI is `.github/workflows/ci.yml`: ruff, then pytest against PostgreSQL 17. Dependabot (`.github/dependabot.yml`) opens weekly update pull requests for uv and the actions. `.github/workflows/backup.yml` is the weekly encrypted backup of production (`ops/backup.md`). The web repo's CI checks out this repo's `main` to check its generated API types, so an API change that alters `/api/openapi.json` needs `npm run gen:api` in the web repo.
+
+Spot residents: each entry of `spots.assigned_residents` is `{"user": <id>, "since": <UTC ISO time>}`, or a plain id string from before CR-23, read as "always". Write them only through `app/services/spots.py` (`assign`, `set_residents`), which keeps the time of a resident who stays.
 
 ## Conventions
 
