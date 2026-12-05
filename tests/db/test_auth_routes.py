@@ -483,6 +483,39 @@ def test_logout_succeeds_even_if_the_session_is_gone(
     assert gotrue.calls[-1].params == {"scope": "global"}
 
 
+def test_logout_everywhere_ends_the_other_sessions(
+    client: TestClient, db: Session, gotrue: FakeGoTrue
+) -> None:
+    signed_up(db, gotrue, EMAIL, confirmed=True)
+    here = client.post("/api/auth/login", json={"email": EMAIL, "password": PASSWORD}).json()
+    there = client.post("/api/auth/login", json={"email": EMAIL, "password": PASSWORD}).json()
+    headers = {"Authorization": f"Bearer {here['access_token']}"}
+    response = client.post("/api/auth/logout", json={"scope": "global"}, headers=headers)
+    assert response.status_code == 204
+    response = client.post("/api/auth/refresh", json={"refresh_token": there["refresh_token"]})
+    assert response.status_code == 401
+
+
+@pytest.mark.parametrize(
+    ("failure", "expected"),
+    [((503, {}), (503, "SERVICE_UNAVAILABLE")), ((429, {}), (429, "RATE_LIMITED"))],
+)
+def test_logout_everywhere_says_when_it_failed(
+    client: TestClient, db: Session, gotrue: FakeGoTrue, failure: tuple, expected: tuple
+) -> None:
+    """Unlike logging out here, a global logout that didn't happen must not look done."""
+    signed_up(db, gotrue, EMAIL, confirmed=True)
+    login = client.post("/api/auth/login", json={"email": EMAIL, "password": PASSWORD}).json()
+    headers = {"Authorization": f"Bearer {login['access_token']}"}
+    gotrue.fail["/logout"] = failure
+    response = client.post("/api/auth/logout", json={"scope": "global"}, headers=headers)
+    assert (response.status_code, response.json()["code"]) == expected
+    # Logging out of this phone alone still succeeds quietly.
+    gotrue.fail["/logout"] = failure
+    response = client.post("/api/auth/logout", json={"scope": "local"}, headers=headers)
+    assert response.status_code == 204
+
+
 # --- two-factor login ---------------------------------------------------------------
 
 

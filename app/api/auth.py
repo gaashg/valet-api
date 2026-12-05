@@ -432,10 +432,25 @@ def change_password(
     db.commit()
 
 
-@router.post("/logout", status_code=204, responses=error_responses(401))
+@router.post("/logout", status_code=204, responses=error_responses(401, 429, 503))
 def logout(body: LogoutIn, principal: CurrentPrincipal, gotrue: GoTrue) -> None:
-    # A session that is already gone is a successful logout.
-    _quietly("logout", gotrue.logout, principal.access_token, body.scope)
+    """End this session ("local"), or every session of the account ("global").
+
+    A session that is already gone is a successful logout. A global logout that
+    Supabase Auth couldn't carry out answers 429 or 503, so nobody believes a lost
+    phone was logged out when it wasn't (web CR-9).
+    """
+    if body.scope == "local":
+        _quietly("logout", gotrue.logout, principal.access_token, body.scope)
+        return
+    try:
+        gotrue.logout(principal.access_token, body.scope)
+    except AuthServiceError as error:
+        if error.status_code == 429:
+            raise ApiError(429, "RATE_LIMITED") from None
+        log.info("logout: auth service answered %s %s", error.status_code, error.error_code)
+    except AuthServiceUnavailable:
+        raise _unavailable() from None
 
 
 @router.post("/mfa/enroll", response_model=MfaEnrollOut, responses=error_responses(401, 503))

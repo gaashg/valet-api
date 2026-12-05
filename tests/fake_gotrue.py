@@ -116,13 +116,21 @@ class FakeGoTrue:
             ("POST", "/verify"): self._verify,
             ("PUT", "/user"): self._update_user,
             ("GET", "/user"): self._get_user,
-            ("POST", "/logout"): lambda *_: httpx.Response(204),
+            ("POST", "/logout"): self._logout,
             ("POST", "/factors"): self._enroll,
             ("POST", "/factors/{id}/{action}"): self._factor_action,
         }.get(route)
         if handler is None:
             return httpx.Response(404, json={"error_code": "not_found"})
         return handler(request, path, body)
+
+    def _logout(self, request: httpx.Request, *_: object) -> httpx.Response:
+        """A global logout revokes every refresh token of the user. A local one would
+        revoke only this session's, which the fake doesn't track: it keeps them all."""
+        if request.url.params.get("scope") == "global":
+            user = self._caller(request)
+            self.refresh_tokens = {t: u for t, u in self.refresh_tokens.items() if u != user.id}
+        return httpx.Response(204)
 
     def _error(self, status: int, code: str) -> httpx.Response:
         return httpx.Response(status, json={"code": status, "error_code": code, "msg": code})

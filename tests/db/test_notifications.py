@@ -142,6 +142,8 @@ def test_admin_cancel_tells_the_booker_and_the_owner(
 ) -> None:
     free(db, spots[0], at(10), at(12))
     booking_id = book(client, people["booker"], spots[0], at(10), at(12))
+    # The center lists by time: with the clock frozen, both would have the same one.
+    clock.now += timedelta(minutes=1)
     response = client.post(
         f"/api/admin/bookings/{booking_id}/cancel",
         json={"reason": "maintenance"},
