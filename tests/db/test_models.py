@@ -82,7 +82,7 @@ def test_spot_residents_are_encrypted(db: Session, building: Building) -> None:
 
 
 def test_building_settings_defaults_follow_design(db: Session, building: Building) -> None:
-    settings = building.effective_settings()
+    settings = building.building_settings()
     assert settings.max_booking_minutes == 12 * 60
     assert settings.max_days_ahead == 14
     assert settings.max_future_bookings == 4
@@ -99,6 +99,6 @@ def test_building_settings_store_only_overrides(db: Session, building: Building)
     db.expunge_all()
     loaded = db.get(Building, building.id)
     assert loaded is not None
-    assert loaded.effective_settings().max_days_ahead == 7
-    assert loaded.effective_settings().max_booking_minutes == 12 * 60
+    assert loaded.building_settings().max_days_ahead == 7
+    assert loaded.building_settings().max_booking_minutes == 12 * 60
     assert BuildingSettings().max_days_ahead == 14

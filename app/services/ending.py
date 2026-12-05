@@ -91,7 +91,7 @@ def remind_ending(db: Session, now: datetime) -> int:
     sent = 0
     for booking, spot in rows:
         building = buildings(booking.building_id)
-        lead = timedelta(minutes=building.effective_settings().reminder_minutes_before_end)
+        lead = timedelta(minutes=building.building_settings().reminder_minutes_before_end)
         period = Interval.of(booking.period)
         if period.end > now + lead:  # not yet; 0 turns the reminder off
             continue
@@ -159,9 +159,7 @@ def mark_overstays(db: Session, now: datetime) -> int:
     buildings = _Buildings(db)
     marked = 0
     for booking_id, building_id in candidates:
-        grace = timedelta(
-            minutes=buildings(building_id).effective_settings().overstay_grace_minutes
-        )
+        grace = timedelta(minutes=buildings(building_id).building_settings().overstay_grace_minutes)
         result = db.execute(
             sa.update(Booking)
             .where(

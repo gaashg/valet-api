@@ -35,7 +35,7 @@ def global_values(db: Session) -> dict[str, int]:
 
 def effective_settings(db: Session, building: Building) -> BuildingSettings:
     """What the building runs with: global values, then the building's, then defaults."""
-    values = building.effective_settings().model_dump()
+    values = building.building_settings().model_dump()
     values.update(global_values(db))
     return BuildingSettings.model_validate(values)
 
@@ -47,7 +47,7 @@ def update_building_settings(
     locked = set(global_values(db))
     if locked & set(changes):
         raise ApiError(409, "SETTING_LOCKED")
-    merged = building.effective_settings().model_dump() | changes
+    merged = building.building_settings().model_dump() | changes
     try:
         validated = BuildingSettings.model_validate(merged)
     except ValidationError:

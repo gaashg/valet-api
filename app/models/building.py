@@ -83,9 +83,10 @@ class Building(Base):
     settings: Mapped[dict[str, Any]] = mapped_column(server_default=sa.text("'{}'::jsonb"))
     created_at: Mapped[datetime] = now_column()
 
-    def effective_settings(self) -> BuildingSettings:
-        """Building values over code defaults. For system-wide overrides too, use
-        ``app.services.settings.effective_settings``."""
+    def building_settings(self) -> BuildingSettings:
+        """This building's values over the code defaults. It ignores the system admin's
+        global values: for those too, use ``app.services.settings.effective_settings``
+        (today only the retention keys can be global)."""
         return BuildingSettings.model_validate(self.settings or {})
 
 

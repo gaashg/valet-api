@@ -74,7 +74,7 @@ def _bookings(db: Session, pass_id: uuid.UUID) -> list[tuple[Booking, Spot]]:
 
 
 def _grace(building: Building) -> timedelta:
-    return timedelta(minutes=building.effective_settings().guest_pass_minutes_after_end)
+    return timedelta(minutes=building.building_settings().guest_pass_minutes_after_end)
 
 
 def expiry(building: Building, bookings: list[Booking]) -> datetime:
@@ -348,7 +348,7 @@ def _view(
                 can_vacate=own and period.start <= now,
             )
         )
-    settings = found.building.effective_settings()
+    settings = found.building.building_settings()
     booker = db.get(Profile, found.guest_pass.created_by) if found.guest_pass.created_by else None
     return GuestView(
         building=found.building.name,

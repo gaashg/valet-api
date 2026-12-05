@@ -110,7 +110,7 @@ def open_booking_count(
 def allowance_left(db: Session, building: Building, user_id: uuid.UUID, now: datetime) -> int:
     """How many more open bookings the person may have (design 7.1). Lock their role row
     first (app/services/locking.py), so two requests are counted one after the other."""
-    limit = building.effective_settings().max_future_bookings
+    limit = building.building_settings().max_future_bookings
     return limit - open_booking_count(db, building.id, user_id, now)
 
 
@@ -365,7 +365,7 @@ def extend(
         raise ApiError(422, "INVALID_RANGE")
     if new_end <= now:
         raise ApiError(422, "IN_THE_PAST")
-    settings = building.effective_settings()
+    settings = building.building_settings()
     if new_end - period.start > timedelta(minutes=settings.max_booking_minutes):
         raise ApiError(422, "BOOKING_TOO_LONG")
     if new_end > floor_slot(now) + timedelta(days=settings.max_days_ahead):
@@ -409,7 +409,7 @@ def extend_limit(
     if not is_open(booking):
         return None
     period = Interval.of(booking.period)
-    settings = building.effective_settings()
+    settings = building.building_settings()
     limit = min(
         period.start + timedelta(minutes=settings.max_booking_minutes),
         floor_slot(now) + timedelta(days=settings.max_days_ahead),

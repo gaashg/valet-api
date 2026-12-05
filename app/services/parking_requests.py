@@ -95,7 +95,7 @@ class RequestPrefs:
 
 
 def request_prefs(profile: Profile, building: Building | None) -> RequestPrefs:
-    defaults = building.effective_settings() if building else BuildingSettings()
+    defaults = building.building_settings() if building else BuildingSettings()
     stored = profile.notification_prefs or {}
     return RequestPrefs(
         enabled=bool(stored.get(PREF_ENABLED, True)),

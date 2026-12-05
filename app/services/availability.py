@@ -86,7 +86,7 @@ def _future_period(start: datetime, end: datetime, now: datetime) -> Interval:
 
 def booking_period(building: Building, start: datetime, end: datetime, now: datetime) -> Interval:
     """A period to search or book: future slots, within the building's limits (7.1)."""
-    settings = building.effective_settings()
+    settings = building.building_settings()
     period = _future_period(start, end, now)
     if period.length > timedelta(minutes=settings.max_booking_minutes):
         raise ApiError(422, "BOOKING_TOO_LONG")
@@ -357,7 +357,7 @@ def _published_by_others(
 
 def horizon_of(building: Building, now: datetime) -> date:
     """The last local day rules are expanded to: as far as bookings may reach (7.1)."""
-    days = building.effective_settings().max_days_ahead
+    days = building.building_settings().max_days_ahead
     return local_today(now, zone_of(building)) + timedelta(days=days)
 
 
