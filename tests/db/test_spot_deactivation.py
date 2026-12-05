@@ -13,6 +13,7 @@ The clock starts at 06:00 UTC (08:00 in Israel). Spot 7 belongs to owner7.
 """
 
 import uuid
+from datetime import datetime, timedelta
 
 import pytest
 import sqlalchemy as sa
@@ -48,6 +49,17 @@ def windows(db: Session, spot: Spot) -> list[tuple]:
     return [(Interval.of(w.period).start, Interval.of(w.period).end) for w in found]
 
 
+def found(client: TestClient, people: dict[str, Profile], start: datetime, end: datetime) -> bool:
+    """Whether the booker's search finds any free time for the period."""
+    response = client.get(
+        "/api/search",
+        params={"start": iso(start), "end": iso(end)},
+        headers=bearer(people["booker"].user_id),
+    )
+    assert response.status_code == 200, response.text
+    return bool(response.json()["spots"])
+
+
 def listed(client: TestClient, people: dict[str, Profile], spot: Spot) -> dict:
     spots = client.get("/api/admin/spots", headers=admin_headers(people)).json()
     return next(s for s in spots if s["id"] == str(spot.id))
@@ -72,6 +84,10 @@ def test_turning_a_spot_off_asks_then_cancels_what_has_not_started(
 
     # Only the booking that hasn't started counts.
     assert listed(client, people, spot7)["future_bookings"] == 1
+    before = windows(db, spot7)
+    assert found(client, people, at(18), at(20))
+    [rule_row] = db.scalars(sa.select(AvailabilityRule)).all()
+    expanded_until = rule_row.expanded_until
     url = f"/api/admin/spots/{spot7.id}"
     response = client.patch(url, json={"is_active": False}, headers=admin_headers(people))
     assert (response.status_code, response.json()["code"]) == (409, "SPOT_HAS_BOOKINGS")
@@ -88,10 +104,10 @@ def test_turning_a_spot_off_asks_then_cancels_what_has_not_started(
     assert db.get_one(Booking, uuid.UUID(started)).status == BookingStatus.ACTIVE
     row = db.get_one(Booking, uuid.UUID(later))
     assert (row.status, row.cancel_reason) == (BookingStatus.CANCELLED, CancelReason.MAINTENANCE)
-    # Only the past and the time under the started booking stay published; the rule stays.
-    assert windows(db, spot7) == [(at(6), at(8))]
+    # The windows and the rule stay as they were: an inactive spot's can't be used.
+    assert windows(db, spot7) == before
     [kept] = db.scalars(sa.select(AvailabilityRule)).all()
-    assert kept.expanded_until is None
+    assert kept.expanded_until == expanded_until
     assert "booking_cancelled" in kinds(client, people["booker"])
     owner_kinds = kinds(client, people["owner7"])
     assert owner_kinds.count("spot_deactivated") == 1
@@ -101,30 +117,54 @@ def test_turning_a_spot_off_asks_then_cancels_what_has_not_started(
     ]
     assert change == {"fields": ["is_active"], "cancelled": 1}
 
-    # Publishing fails while the spot is off.
+    # Publishing fails while the spot is off, and the kept windows can't be found.
     body = {"spot_id": str(spot7.id), "start": iso(at(30)), "end": iso(at(32))}
     response = client.post("/api/availability", json=body, headers=bearer(people["owner7"].user_id))
     assert (response.status_code, response.json()["code"]) == (409, "SPOT_INACTIVE")
+    assert not found(client, people, at(10), at(12))
+    assert not found(client, people, at(18), at(20))
 
 
-def test_turning_a_spot_on_expands_its_rules_at_once(
-    client: TestClient, db: Session, people: dict, spots: list[Spot]
+def test_turning_a_spot_on_continues_its_rules(
+    client: TestClient, clock: Clock, db: Session, people: dict, spots: list[Spot]
 ) -> None:
+    """Off and on again: what the owner withdrew from a rule's day stays withdrawn, and
+    only the days that came into the horizon meanwhile are added (CR-17)."""
     spot7 = spots[0]
+    owner = bearer(people["owner7"].user_id)
     rule = {"spot_id": str(spot7.id), "weekdays": [1, 2, 3, 4, 5, 6, 7]}
     response = client.post(
         "/api/availability/rules",
-        json=rule | {"start_time": "20:00", "end_time": "22:00"},
-        headers=bearer(people["owner7"].user_id),
+        json=rule | {"start_time": "08:00", "end_time": "20:00"},
+        headers=owner,
     )
     assert response.status_code == 200, response.text
+    # Next Tuesday (the test day is a Thursday), 14:00-17:00 in Israel: part of a day.
+    tuesday = 5 * 24
+    gap = {"spot_id": str(spot7.id), "start": iso(at(tuesday + 12)), "end": iso(at(tuesday + 15))}
+    response = client.delete("/api/availability", params=gap, headers=owner)
+    assert response.status_code == 200, response.text
+    before = windows(db, spot7)
+    assert (at(tuesday + 6), at(tuesday + 12)) in before
+    assert (at(tuesday + 15), at(tuesday + 18)) in before
+
     url = f"/api/admin/spots/{spot7.id}"
     # No bookings: no confirmation needed.
     response = client.patch(url, json={"is_active": False}, headers=admin_headers(people))
     assert response.status_code == 200, response.text
-    assert windows(db, spot7) == []
+    clock.now += timedelta(days=2)
+    tick(client)  # the tick doesn't expand an inactive spot's rules
+    assert windows(db, spot7) == before
 
     response = client.patch(url, json={"is_active": True}, headers=admin_headers(people))
     assert response.status_code == 200, response.text
-    assert (at(18), at(20)) in windows(db, spot7)  # 20:00-22:00 in Israel, today
+    after = windows(db, spot7)
+    # Tuesday's withdrawn hours stay unpublished, and nothing before is doubled.
+    assert after[: len(before)] == before
+    # The two days that came into the horizon while the spot was off are added.
+    last = before[-1][0]
+    assert after[len(before) :] == [
+        (last + timedelta(days=1), last + timedelta(days=1, hours=12)),
+        (last + timedelta(days=2), last + timedelta(days=2, hours=12)),
+    ]
     assert "spot_reactivated" in kinds(client, people["owner7"])

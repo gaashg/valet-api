@@ -16,11 +16,14 @@ An inactive spot can't be published or booked. Turning a spot off:
    (``future_bookings`` in the spot list).
 2. With the confirmation, cancels them with the reason ``maintenance``, and tells each
    booker. A booking that has started is left to end: it can't be cancelled.
-3. Withdraws the spot's future windows. Its rules stay, and expand again when the spot
-   is turned on.
+3. Keeps the spot's windows and rules as they are. An inactive spot's windows can't be
+   used: search, booking, extending, offers and parking requests all check
+   ``is_active``, and the tick doesn't expand an inactive spot's rules. Withdrawing them
+   would lose what the owner withdrew from a rule's day (CR-17, reviewer-response-2).
 4. Tells the spot's residents, so they don't find out only when publishing fails.
 
-Turning it on expands the rules at once and tells the residents.
+Turning it on continues each rule from where it stopped, adding only the days that came
+into the horizon while the spot was off, and tells the residents.
 """
 
 import uuid
@@ -39,7 +42,6 @@ from app.services.availability import (
     expand_rule,
     future_bookings,
     not_started,
-    withdraw_future,
 )
 from app.services.spots import SpotFields, active_residents_of, apply_fields, get_spot
 
@@ -86,16 +88,13 @@ def _turn_off(db: Session, spot: Spot, *, cancel_bookings: bool, now: datetime) 
         # The residents get one notice about the spot, not one per booking.
         notifications.notify_cancelled(db, booking, spot, now, by_admin=False)
     db.flush()
-    withdraw_future(db, spot, now)
-    for rule in _rules(db, spot):
-        # Expand again from scratch when the spot is turned on: its windows are gone.
-        rule.expanded_until = None
     _tell_residents(db, spot, "spot_deactivated", now)
     return len(pending)
 
 
 def _turn_on(db: Session, building: Building, spot: Spot, now: datetime) -> None:
     for rule in _rules(db, spot):
+        # From the rule's expanded_until: days expanded before stay as the owner left them.
         expand_rule(db, rule, spot, building, now)
     _tell_residents(db, spot, "spot_reactivated", now)
 
