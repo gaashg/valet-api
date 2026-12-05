@@ -404,6 +404,7 @@ class RequestForm:
     quantity: int
     note: str | None = None
     for_guests: bool = False
+    client_key: bytes | None = None  # app/api/idempotency.py
 
 
 def _active_members(db: Session, building_id: uuid.UUID) -> set[uuid.UUID]:
@@ -464,12 +465,6 @@ def _open_count(db: Session, building_id: uuid.UUID, user_id: uuid.UUID) -> int:
 def create(
     db: Session, building: Building, user_id: uuid.UUID, form: RequestForm, now: datetime
 ) -> RequestView:
-    period = booking_period(building, form.start, form.end, now)
-    if period.start <= now:
-        raise ApiError(422, "REQUEST_STARTED")
-    note = (form.note or "").strip() or None
-    if not 1 <= form.quantity <= MAX_QUANTITY or (note and len(note) > NOTE_LENGTH):
-        raise ApiError(422, "VALIDATION_ERROR")
     # The membership row is locked first, as in booking, so two requests of one person
     # are counted one after the other.
     db.execute(
@@ -477,6 +472,19 @@ def create(
         .where(Role.building_id == building.id, Role.user_id == user_id)
         .with_for_update()
     )
+    # A repeat of a request whose answer was lost (web CR-4): the first one, as it is now.
+    if form.client_key is not None:
+        earlier = db.scalar(
+            sa.select(BuildingRequest).where(BuildingRequest.client_key == form.client_key)
+        )
+        if earlier is not None:
+            return _view(db, earlier, RequestRole.REQUESTER, user_id, now)
+    period = booking_period(building, form.start, form.end, now)
+    if period.start <= now:
+        raise ApiError(422, "REQUEST_STARTED")
+    note = (form.note or "").strip() or None
+    if not 1 <= form.quantity <= MAX_QUANTITY or (note and len(note) > NOTE_LENGTH):
+        raise ApiError(422, "VALIDATION_ERROR")
     if _open_count(db, building.id, user_id) >= MAX_OPEN:
         raise ApiError(429, "TOO_MANY_REQUESTS")
     # Capped at what the future-bookings limit still allows, as in booking (CR-16).
@@ -504,6 +512,7 @@ def create(
         period=period.as_range(),
         for_guests=form.for_guests,
         events=[],
+        client_key=form.client_key,
     )
     db.add(request)
     db.flush()
@@ -644,6 +653,17 @@ def _after_booking(db: Session, building: Building, request: BuildingRequest, no
     return found
 
 
+def _made_with(db: Session, request: BuildingRequest, client_key: bytes | None) -> bool:
+    """Whether an earlier call with this key booked through the request. Asked under the
+    request's lock, so a repeat that ran alongside the first sees what the first made."""
+    if client_key is None:
+        return False
+    found = sa.select(Booking.id).where(
+        Booking.request_id == request.id, Booking.client_key == client_key
+    )
+    return db.scalar(found.limit(1)) is not None
+
+
 def _lock_requester(db: Session, building: Building, request: BuildingRequest) -> None:
     """The requester's role row, so offers and their own bookings are counted against
     the limit one after the other (step 5 of app/services/locking.py)."""
@@ -664,12 +684,15 @@ def offer(
     request_id: uuid.UUID,
     spot_id: uuid.UUID | None,
     now: datetime,
+    client_key: bytes | None = None,
 ) -> RequestView:
     """ "החנייה שלי פנויה": publish the period on the caller's spot and book it for the
     requester, in one transaction (design 7.9 item 6)."""
     request = _locked(db, building, request_id)
     if request is None or not _reached(request, user_id, now):
         raise ApiError(404, "REQUEST_NOT_FOUND")
+    if _made_with(db, request, client_key):  # a repeat whose answer was lost (web CR-4)
+        return _view(db, request, RequestRole.RECIPIENT, user_id, now)
     _require_live(db, request, now)
     requester = request.requester_id
     if requester is None:  # unreachable: _require_live
@@ -704,6 +727,7 @@ def offer(
         status=BookingStatus.CONFIRMED,
         for_guest=request.for_guests,
         request_id=request.id,
+        client_key=client_key,
     )
     try:
         with db.begin_nested():
@@ -736,12 +760,15 @@ def book_published(
     request_id: uuid.UUID,
     spot_ids: list[uuid.UUID],
     now: datetime,
+    client_key: bytes | None = None,
 ) -> RequestView:
     """The requester books spots that were published after the request went out
     ("נמצאה חנייה", design 8.1 item 4). They count toward the request."""
     request = _locked(db, building, request_id)
     if request is None or request.requester_id != user_id:
         raise ApiError(404, "REQUEST_NOT_FOUND")
+    if _made_with(db, request, client_key):  # a repeat whose answer was lost (web CR-4)
+        return _view(db, request, RequestRole.REQUESTER, user_id, now)
     _require_live(db, request, now)
     missing = (request.quantity or 0) - _found_count(db, request)
     if not spot_ids or len(spot_ids) > missing:
@@ -758,6 +785,7 @@ def book_published(
             spot_ids=spot_ids,
             for_guest=request.for_guests,
             request_id=request.id,
+            client_key=client_key,
         ),
         now,
         commit=False,

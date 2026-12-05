@@ -20,6 +20,7 @@ import sqlalchemy as sa
 from fastapi import APIRouter
 from pydantic import AwareDatetime, BaseModel, Field, model_validator
 
+from app.api.idempotency import ClientKey
 from app.api.reasons import ChosenReason
 from app.auth.access import ActiveMember, BuildingAdmin, DbSession
 from app.errors import error_responses
@@ -169,13 +170,14 @@ def _plain(db: DbSession, booking: Booking) -> BookingOut:
 
 
 @router.post("", response_model=BookOut, responses=error_responses(401, 403, 404, 409, 422, 429))
-def book(body: BookIn, member: ActiveMember, db: DbSession, now: Now) -> BookOut:
+def book(body: BookIn, member: ActiveMember, db: DbSession, now: Now, key: ClientKey) -> BookOut:
     """Book up to ``quantity`` spots for one period, at once (design 8.2).
 
     Fewer than asked is a success: compare ``bookings`` with ``requested``. ``limited``
     says the future-bookings limit allowed fewer; with nothing left at all the answer is
     429 LIMIT_REACHED. None booked answers 409 SPOT_TAKEN, or 422 OUTSIDE_AVAILABILITY
-    when the chosen spots were never published for that time.
+    when the chosen spots were never published for that time. A repeat with the same
+    ``Idempotency-Key`` answers with what the first one booked.
     """
     request = service.BookingRequest(
         start=body.start,
@@ -183,6 +185,7 @@ def book(body: BookIn, member: ActiveMember, db: DbSession, now: Now) -> BookOut
         quantity=body.quantity,
         spot_ids=body.spot_ids,
         for_guest=body.for_guest,
+        client_key=key,
     )
     result = service.book(db, member.building, member.user_id, request, now)
     notifications.send_pending(db, now)

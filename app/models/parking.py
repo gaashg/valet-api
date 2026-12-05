@@ -134,6 +134,11 @@ class Booking(Base):
             where=sa.text(f"status IN ({_BLOCKING_SQL})"),
         ),
         sa.Index("ix_bookings_building_period", "building_id", "period", postgresql_using="gist"),
+        sa.Index(
+            "ix_bookings_client_key",
+            "client_key",
+            postgresql_where=sa.text("client_key IS NOT NULL"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = uuid_pk()
@@ -167,6 +172,9 @@ class Booking(Base):
     cancelled_at: Mapped[datetime | None]
     # A short code such as "owner_cancelled" or "tenant_change", not free text.
     cancel_reason: Mapped[str | None] = mapped_column(sa.String(64))
+    # The hash of the caller's Idempotency-Key (app/api/idempotency.py): a retry of the
+    # booking, or of the offer that made it, answers with this row (web CR-4).
+    client_key: Mapped[bytes | None] = mapped_column(sa.LargeBinary)
     created_at: Mapped[datetime] = now_column()
     updated_at: Mapped[datetime] = mapped_column(
         server_default=sa.func.now(), onupdate=sa.func.now()
@@ -181,6 +189,13 @@ class BuildingRequest(Base):
     """
 
     __tablename__ = "building_requests"
+    __table_args__ = (
+        sa.Index(
+            "ix_building_requests_client_key",
+            "client_key",
+            postgresql_where=sa.text("client_key IS NOT NULL"),
+        ),
+    )
 
     id: Mapped[uuid.UUID] = uuid_pk()
     building_id: Mapped[uuid.UUID] = mapped_column(
@@ -211,6 +226,8 @@ class BuildingRequest(Base):
     people: Mapped[dict[str, Any] | None] = mapped_column(
         "people_enc", EncryptedJSON("building_requests.people")
     )
+    # The hash of the requester's Idempotency-Key: sending again answers with this row.
+    client_key: Mapped[bytes | None] = mapped_column(sa.LargeBinary)
     created_at: Mapped[datetime] = now_column()
     updated_at: Mapped[datetime] = mapped_column(
         server_default=sa.func.now(), onupdate=sa.func.now()

@@ -16,6 +16,7 @@ hours are 07:00-22:00 local.
 """
 
 import threading
+import uuid
 from datetime import timedelta
 
 import pytest
@@ -595,6 +596,60 @@ def test_booking_more_than_missing_is_refused(
         headers=bearer(people["booker"].user_id),
     )
     assert response.status_code == 422
+
+
+# --- a repeat whose answer was lost (web CR-4) ---------------------------------------
+
+
+def _with_key(user: Profile) -> dict[str, str]:
+    return bearer(user.user_id) | {"Idempotency-Key": str(uuid.uuid4())}
+
+
+def test_sending_a_request_again_with_its_key_asks_nobody_again(client: TestClient, people) -> None:
+    headers = _with_key(people["booker"])
+    body = {"start": iso(EVENING[0]), "end": iso(EVENING[1]), "quantity": 1}
+
+    first = client.post("/api/requests", json=body, headers=headers)
+    again = client.post("/api/requests", json=body, headers=headers)
+
+    assert first.status_code == again.status_code == 200, again.text
+    assert again.json() == first.json()
+    assert len(overview(client, people["booker"])["mine"]) == 1
+    assert kinds(client, people["owner7"]) == ["parking_request"]
+
+
+def test_giving_a_spot_again_with_its_key_books_nothing_new(
+    client: TestClient, db: Session, people, spots
+) -> None:
+    """Without the key, the repeat finds the spot taken: 409 SPOT_TAKEN."""
+    item = ask(client, people["booker"], quantity=2)
+    url = f"/api/requests/{item['id']}/offer"
+    headers = _with_key(people["owner7"])
+
+    first = client.post(url, json={"spot_id": str(spots[0].id)}, headers=headers)
+    again = client.post(url, json={"spot_id": str(spots[0].id)}, headers=headers)
+
+    assert first.status_code == again.status_code == 200, again.text
+    assert again.json() == first.json()
+    assert [b.spot_id for b in request_bookings(db, item["id"])] == [spots[0].id]
+
+
+def test_booking_a_found_spot_again_with_its_key_books_nothing_new(
+    client: TestClient, db: Session, people, spots
+) -> None:
+    """Without the key, the repeat finds spot 7 taken and books spot 12 instead."""
+    item = ask(client, people["booker"], quantity=2)
+    publish(client, people["owner7"], spots[0], *EVENING)
+    publish(client, people["owner12"], spots[1], *EVENING)
+    url = f"/api/requests/{item['id']}/book"
+    headers = _with_key(people["booker"])
+
+    first = client.post(url, json={"spot_ids": [str(spots[0].id)]}, headers=headers)
+    again = client.post(url, json={"spot_ids": [str(spots[0].id)]}, headers=headers)
+
+    assert first.status_code == again.status_code == 200, again.text
+    assert again.json()["found"] == 1
+    assert [b.spot_id for b in request_bookings(db, item["id"])] == [spots[0].id]
 
 
 # --- settings ------------------------------------------------------------------------

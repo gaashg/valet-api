@@ -126,6 +126,7 @@ class BookingRequest:
     spot_ids: list[uuid.UUID]  # the spots chosen in search, in order of preference
     for_guest: bool = False
     request_id: uuid.UUID | None = None  # booked from a parking request (module 8)
+    client_key: bytes | None = None  # app/api/idempotency.py
 
 
 @dataclass(frozen=True)
@@ -133,6 +134,25 @@ class Booked:
     period: Interval
     bookings: list[Booking]
     limited: bool  # the allowance cut the quantity (CR-16)
+
+
+def _made_with(db: Session, client_key: bytes) -> list[tuple[Booking, str]]:
+    """The bookings an earlier request with this key made, with their spot numbers."""
+    rows = db.execute(
+        sa.select(Booking, Spot.number)
+        .join(Spot, Spot.id == Booking.spot_id)
+        .where(Booking.client_key == client_key)
+    )
+    return [(booking, number) for booking, number in rows]
+
+
+def _repeat(
+    earlier: list[tuple[Booking, str]], chosen: list[uuid.UUID], *, limited: bool
+) -> Booked:
+    """The first answer again: the chosen spots first, then the others by number."""
+    order = {spot_id: n for n, spot_id in enumerate(chosen)}
+    earlier.sort(key=lambda row: (order.get(row[0].spot_id, len(order)), natural_key(row[1])))
+    return Booked(Interval.of(earlier[0][0].period), [booking for booking, _ in earlier], limited)
 
 
 def book(
@@ -185,6 +205,11 @@ def book(
     )
     if status != MemberStatus.ACTIVE:
         raise ApiError(403, "NOT_ACTIVE_MEMBER")
+    # A repeat of a booking whose answer was lost (web CR-4). Looked up under the lock,
+    # so a repeat that ran alongside the first sees what the first made.
+    if request.client_key is not None and (earlier := _made_with(db, request.client_key)):
+        left = allowance_left(db, building, user_id, now)
+        return _repeat(earlier, chosen, limited=len(earlier) < request.quantity and left <= 0)
     allowed = allowance_left(db, building, user_id, now)
     if allowed <= 0:
         raise ApiError(429, "LIMIT_REACHED")
@@ -207,6 +232,7 @@ def book(
             status=initial,
             for_guest=request.for_guest,
             request_id=request.request_id,
+            client_key=request.client_key,
         )
         try:
             with db.begin_nested():

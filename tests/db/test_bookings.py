@@ -16,7 +16,9 @@ Spot 7 belongs to owner7, spot 12 to owner12, and spot 15 to the booker.
 
 import contextlib
 import dataclasses
+import hashlib
 import threading
+import uuid
 from collections import Counter, defaultdict
 from datetime import UTC, datetime, timedelta
 
@@ -111,6 +113,7 @@ def book(
     end: datetime,
     *chosen: Spot,
     quantity: int | None = None,
+    headers: dict[str, str] | None = None,
 ):
     body = {
         "start": iso(start),
@@ -118,7 +121,7 @@ def book(
         "quantity": quantity or max(len(chosen), 1),
         "spot_ids": [str(spot.id) for spot in chosen],
     }
-    return client.post("/api/bookings", json=body, headers=bearer(user.user_id))
+    return client.post("/api/bookings", json=body, headers=bearer(user.user_id) | (headers or {}))
 
 
 def booked_id(response) -> str:
@@ -342,14 +345,14 @@ def test_a_spot_the_constraint_rejects_is_skipped(
     assert error(book(client, people["booker"], at(9), at(10), spots[0])) == (409, "SPOT_TAKEN")
 
 
-def _race(app: FastAPI, bookers: list[Profile], body: dict) -> list:
+def _race(app: FastAPI, bookers: list[Profile], body: dict, extra: dict | None = None) -> list:
     barrier = threading.Barrier(len(bookers))
     results: list = []
     lock = threading.Lock()
 
     def attempt(user: Profile) -> None:
         client = TestClient(app)
-        headers = bearer(user.user_id)
+        headers = bearer(user.user_id) | (extra or {})
         barrier.wait()
         try:
             response = client.post("/api/bookings", json=body, headers=headers)
@@ -436,6 +439,57 @@ def test_one_person_cannot_pass_the_limit_with_parallel_requests(
     results = _race(app, [people["neighbour"]] * 2, body)
 
     assert sorted(status for status, _ in results) == [200, 429], results
+
+
+# --- a repeat whose answer was lost (web CR-4) ---------------------------------------
+
+
+def test_a_repeat_with_the_same_key_answers_the_first_booking(
+    client: TestClient, clock: Clock, db: Session, people: dict, spots: list[Spot]
+) -> None:
+    """Without the key, the repeat finds spot 7 taken and books spot 12 too."""
+    free(db, spots[0], at(8), at(12))
+    free(db, spots[1], at(8), at(12))
+    key = uuid.uuid4()
+    headers = {"Idempotency-Key": str(key)}
+
+    first = book(client, people["neighbour"], at(9), at(10), spots[0], headers=headers)
+    again = book(client, people["neighbour"], at(9), at(10), spots[0], headers=headers)
+
+    assert first.status_code == again.status_code == 200, again.text
+    assert again.json() == first.json()
+    mine = db.scalars(sa.select(Booking).where(Booking.user_id == people["neighbour"].user_id))
+    [row] = mine.all()
+    # Only a hash is kept, and it is the caller's: another person's same key is new.
+    assert row.client_key == hashlib.sha256(people["neighbour"].user_id.bytes + key.bytes).digest()
+    other = book(client, people["owner7"], at(9), at(10), spots[1], headers=headers)
+    assert [b["number"] for b in other.json()["bookings"]] == ["12"]
+
+
+def test_parallel_repeats_with_the_same_key_book_once(
+    app: FastAPI, clock: Clock, db: Session, people: dict, spots: list[Spot]
+) -> None:
+    free(db, spots[0], at(8), at(12))
+    free(db, spots[1], at(8), at(12))
+    body = {"start": iso(at(9)), "end": iso(at(10)), "spot_ids": [str(spots[0].id)]}
+    headers = {"Idempotency-Key": str(uuid.uuid4())}
+
+    results = _race(app, [people["neighbour"]] * 2, body, headers)
+
+    assert [status for status, _ in results] == [200, 200], results
+    assert len({answer["bookings"][0]["id"] for _, answer in results}) == 1
+    rows = db.scalars(sa.select(Booking).where(Booking.user_id == people["neighbour"].user_id))
+    assert len(rows.all()) == 1
+
+
+def test_the_key_must_be_a_uuid(
+    client: TestClient, clock: Clock, db: Session, people: dict, spots: list[Spot]
+) -> None:
+    free(db, spots[0], at(8), at(12))
+    response = book(
+        client, people["neighbour"], at(9), at(10), spots[0], headers={"Idempotency-Key": "x"}
+    )
+    assert error(response) == (422, "VALIDATION_ERROR")
 
 
 # --- cancel --------------------------------------------------------------------------

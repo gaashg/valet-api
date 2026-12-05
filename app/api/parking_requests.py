@@ -19,6 +19,7 @@ from datetime import datetime
 from fastapi import APIRouter
 from pydantic import AwareDatetime, BaseModel, Field, model_validator
 
+from app.api.idempotency import ClientKey
 from app.auth.access import ActiveMember, DbSession
 from app.errors import error_responses
 from app.models import Spot
@@ -126,15 +127,19 @@ def _out(item: service.RequestView) -> RequestOut:
 
 
 @router.post("", response_model=RequestOut, responses=error_responses(401, 403, 409, 422, 429))
-def create(body: RequestIn, member: ActiveMember, db: DbSession, now: Now) -> RequestOut:
+def create(
+    body: RequestIn, member: ActiveMember, db: DbSession, now: Now, key: ClientKey
+) -> RequestOut:
     """Ask the building. Refused while published spots can fill it (``SPOTS_AVAILABLE``):
-    book those first, and ask only for the rest."""
+    book those first, and ask only for the rest. A repeat with the same
+    ``Idempotency-Key`` answers with the first request."""
     form = service.RequestForm(
         start=body.start,
         end=body.end,
         quantity=body.quantity,
         note=body.note,
         for_guests=body.for_guests,
+        client_key=key,
     )
     item = service.create(db, member.building, member.user_id, form, now)
     notifications.send_pending(db, now)
@@ -163,11 +168,19 @@ def get_request(request_id: uuid.UUID, member: ActiveMember, db: DbSession, now:
     responses=error_responses(401, 403, 404, 409, 422),
 )
 def offer(
-    request_id: uuid.UUID, body: OfferIn, member: ActiveMember, db: DbSession, now: Now
+    request_id: uuid.UUID,
+    body: OfferIn,
+    member: ActiveMember,
+    db: DbSession,
+    now: Now,
+    key: ClientKey,
 ) -> RequestOut:
     """ "החנייה שלי פנויה": publish the time on the caller's spot and book it for the
-    requester, in one step. ``REQUEST_CLOSED`` once it is filled ("כבר הסתדר")."""
-    item = service.offer(db, member.building, member.user_id, request_id, body.spot_id, now)
+    requester, in one step. ``REQUEST_CLOSED`` once it is filled ("כבר הסתדר"). A repeat
+    with the same ``Idempotency-Key`` answers as the first one did, with no new booking."""
+    item = service.offer(
+        db, member.building, member.user_id, request_id, body.spot_id, now, client_key=key
+    )
     notifications.send_pending(db, now)
     return _out(item)
 
@@ -178,11 +191,17 @@ def offer(
     responses=error_responses(401, 403, 404, 409, 422, 429),
 )
 def book_published(
-    request_id: uuid.UUID, body: BookPublishedIn, member: ActiveMember, db: DbSession, now: Now
+    request_id: uuid.UUID,
+    body: BookPublishedIn,
+    member: ActiveMember,
+    db: DbSession,
+    now: Now,
+    key: ClientKey,
 ) -> RequestOut:
-    """The requester books spots published after the request went out ("נמצאה חנייה")."""
+    """The requester books spots published after the request went out ("נמצאה חנייה").
+    A repeat with the same ``Idempotency-Key`` answers with no new booking."""
     item = service.book_published(
-        db, member.building, member.user_id, request_id, body.spot_ids, now
+        db, member.building, member.user_id, request_id, body.spot_ids, now, client_key=key
     )
     notifications.send_pending(db, now)
     return _out(item)
