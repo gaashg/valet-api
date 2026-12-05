@@ -129,7 +129,7 @@ def join(
     _set_status(role, MemberStatus.PENDING, now)
     set_contact(profile, contact)
     for spot in chosen:
-        assign(spot, profile.user_id)
+        assign(spot, profile.user_id, now)
     audit.record(
         db,
         action="member.join",
@@ -301,7 +301,7 @@ def accept_invite(
         _set_status(role, MemberStatus.ACTIVE, now)
     set_contact(profile, contact)
     for spot in chosen:
-        assign(spot, profile.user_id)
+        assign(spot, profile.user_id, now)
     invite.used_at = now
     invite.used_by = profile.user_id
     audit.record(

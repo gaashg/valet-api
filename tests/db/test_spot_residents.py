@@ -10,7 +10,7 @@
 """The residents list inside each spot: two entry formats, and times kept (CR-23)."""
 
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy.orm import Session
@@ -56,13 +56,15 @@ def test_changes_keep_each_remaining_resident_time(
     spot.assigned_residents = [timed(first)]
     db.commit()
 
-    service.assign(spot, first)  # already there
+    later = SINCE + timedelta(days=3)
+    service.assign(spot, first, later)  # already there
     assert spot.assigned_residents == [timed(first)]
 
-    service.set_residents(db, building.id, first, spot.id, [first, second])
+    service.set_residents(db, building.id, first, spot.id, [first, second], later)
     db.commit()
     db.expire_all()
     assert service.assigned_since(spot, first) == SINCE
+    assert service.assigned_since(spot, second) == later
     assert service.residents_of(spot) == {first, second}
 
     service.unassign(spot, second)

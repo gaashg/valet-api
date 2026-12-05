@@ -25,7 +25,7 @@ from app.services.spots import assign, residents_of
 from app.storage import MAX_IMAGE_BYTES
 from tests import images
 from tests.auth_helpers import bearer
-from tests.db.conftest import make_member, make_profile
+from tests.db.conftest import LONG_AGO, make_member, make_profile
 from tests.fake_storage import FakeStorage
 
 pytestmark = pytest.mark.db
@@ -94,7 +94,7 @@ def test_list_spots_in_number_order_with_residents(
     db.add(Spot(building_id=building.id, number="100", is_active=False))
     resident = make_profile(db, "res@example.org", name="נועה")
     make_member(db, building, resident)
-    assign(spots[1], resident.user_id)
+    assign(spots[1], resident.user_id, LONG_AGO)
     db.commit()
 
     response = client.get("/api/admin/spots", headers=as_admin)

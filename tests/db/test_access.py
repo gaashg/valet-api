@@ -23,7 +23,7 @@ from app.models import Building, Profile, Spot
 from app.models.enums import MemberRole, MemberStatus
 from app.services.spots import assign
 from tests.auth_helpers import OTHER_KEY, bearer, make_token
-from tests.db.conftest import make_member, make_profile
+from tests.db.conftest import LONG_AGO, make_member, make_profile
 
 pytestmark = pytest.mark.db
 
@@ -128,7 +128,7 @@ def test_me_shows_pending_membership_and_spots(
     client: TestClient, db: Session, building: Building, spots: list[Spot], resident: Profile
 ) -> None:
     make_member(db, building, resident, MemberStatus.PENDING)
-    assign(spots[1], resident.user_id)
+    assign(spots[1], resident.user_id, LONG_AGO)
     db.commit()
     body = client.get("/api/me", headers=bearer(resident.user_id)).json()
     assert body["memberships"] == [

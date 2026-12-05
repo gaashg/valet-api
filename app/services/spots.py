@@ -99,9 +99,14 @@ def spots_held_by(spots: Iterable[Spot], user_id: uuid.UUID) -> list[Spot]:
     return [spot for spot in spots if user_id in residents_of(spot)]
 
 
-def assign(spot: Spot, user_id: uuid.UUID) -> None:
+def _new_entry(user_id: uuid.UUID, now: datetime) -> Entry:
+    return {"user": str(user_id), "since": now.isoformat()}
+
+
+def assign(spot: Spot, user_id: uuid.UUID, now: datetime) -> None:
+    """Assign the resident to the spot from now. Already assigned: their time stays."""
     entries = _entries(spot)
-    entries.setdefault(user_id, str(user_id))
+    entries.setdefault(user_id, _new_entry(user_id, now))
     _store(spot, entries)
 
 
@@ -206,6 +211,7 @@ def set_residents(
     admin_id: uuid.UUID,
     spot_id: uuid.UUID,
     user_ids: list[uuid.UUID],
+    now: datetime,
 ) -> Spot:
     """Replace the residents assigned to a spot. Each must be a member of the building
     (pending, active or suspended). Several residents may share a spot (design 7.3)."""
@@ -225,7 +231,7 @@ def set_residents(
     entries = _entries(spot)
     before = set(entries)
     if wanted != before:
-        _store(spot, {r: entries.get(r, str(r)) for r in wanted})
+        _store(spot, {r: entries.get(r) or _new_entry(r, now) for r in wanted})
         audit.record(
             db,
             action="spot.residents",

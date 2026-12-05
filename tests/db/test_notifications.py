@@ -30,7 +30,7 @@ from app.services.notifications import OUTBOX, notify
 from app.services.spots import assign
 from app.strings import TELEGRAM
 from tests.auth_helpers import bearer
-from tests.db.conftest import Clock, emails_counted, make_member, make_profile
+from tests.db.conftest import LONG_AGO, Clock, emails_counted, make_member, make_profile
 from tests.db.notify_helpers import (
     SECRET,
     at,
@@ -168,7 +168,7 @@ def test_only_active_owners_hear_and_show(
     and a suspended one keeps theirs. Neither is an owner to others until active (CR-1)."""
     other = make_profile(db, "other@example.org", name="רון שחר")
     make_member(db, building, other, status=status)
-    assign(db.get_one(Spot, spots[0].id), other.user_id)
+    assign(db.get_one(Spot, spots[0].id), other.user_id, LONG_AGO)
     db.commit()
 
     free(db, spots[0], at(10), at(12))

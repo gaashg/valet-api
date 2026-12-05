@@ -32,7 +32,7 @@ from app.services import bookings as service
 from app.services.spots import assign
 from app.timeslots import Interval
 from tests.auth_helpers import bearer
-from tests.db.conftest import Clock, make_member, make_profile
+from tests.db.conftest import LONG_AGO, Clock, make_member, make_profile
 
 pytestmark = pytest.mark.db
 
@@ -54,7 +54,7 @@ def people(db: Session, building: Building, spots: list[Spot]) -> dict[str, Prof
     for (key, name), spot in zip(names.items(), spots, strict=True):
         profile = make_profile(db, f"{key}@example.org", name=name)
         make_member(db, building, profile)
-        assign(spot, profile.user_id)
+        assign(spot, profile.user_id, LONG_AGO)
         people[key] = profile
     neighbour = make_profile(db, "neighbour@example.org", name="רון שלום")
     make_member(db, building, neighbour)

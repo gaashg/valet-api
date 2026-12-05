@@ -24,7 +24,7 @@ from app.models.enums import BookingStatus, MemberStatus
 from app.services.spots import assign
 from app.timeslots import Interval, union
 from tests.auth_helpers import bearer
-from tests.db.conftest import DAY, Clock, make_member, make_profile
+from tests.db.conftest import DAY, LONG_AGO, Clock, make_member, make_profile
 
 pytestmark = pytest.mark.db
 
@@ -45,7 +45,7 @@ def owner(db: Session, building: Building, spots: list[Spot]) -> Profile:
     """Assigned to spot 7."""
     profile = make_profile(db, "owner@example.org", name="נועה לוי")
     make_member(db, building, profile)
-    assign(spots[0], profile.user_id)
+    assign(spots[0], profile.user_id, LONG_AGO)
     db.commit()
     return profile
 
@@ -180,7 +180,7 @@ def test_only_assigned_residents_publish(
     db.add(other)
     db.flush()
     foreign = Spot(building_id=other.id, number="1")
-    assign(foreign, owner.user_id)
+    assign(foreign, owner.user_id, LONG_AGO)
     db.add(foreign)
     db.commit()
     response = publish(client, owner, foreign, at(10), at(12))
@@ -193,7 +193,7 @@ def test_pending_or_inactive_cannot_publish(
 ) -> None:
     pending = make_profile(db, "pending@example.org")
     make_member(db, building, pending, status=MemberStatus.PENDING)
-    assign(spots[1], pending.user_id)
+    assign(spots[1], pending.user_id, LONG_AGO)
     db.commit()
     response = publish(client, pending, spots[1], at(10), at(12))
     assert (response.status_code, response.json()["code"]) == (403, "NOT_ACTIVE_MEMBER")
@@ -499,7 +499,7 @@ def test_one_off_time_stays_apart_per_person_on_a_shared_spot(
     spots: list[Spot],
 ) -> None:
     """CR-11 needs to find one person's one-off time after others publish next to it."""
-    assign(spots[0], neighbour.user_id)
+    assign(spots[0], neighbour.user_id, LONG_AGO)
     db.commit()
     publish(client, owner, spots[0], at(10), at(12))
     publish(client, neighbour, spots[0], at(12), at(14))
@@ -541,7 +541,7 @@ def test_my_availability_lists_only_my_spots(
     neighbour: Profile,
     spots: list[Spot],
 ) -> None:
-    assign(spots[1], neighbour.user_id)
+    assign(spots[1], neighbour.user_id, LONG_AGO)
     db.commit()
     publish(client, owner, spots[0], at(8), at(10))
     publish(client, neighbour, spots[1], at(8), at(10))

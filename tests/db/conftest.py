@@ -115,6 +115,11 @@ def db(engine: sa.Engine) -> Iterator[Session]:
         connection.execute(sa.text(f"TRUNCATE {tables} RESTART IDENTITY CASCADE"))
 
 
+# When fixtures assign residents to spots: long before any test's clock, so a resident
+# sees every booking of their spot in the tests' windows (CR-23).
+LONG_AGO = datetime(2020, 1, 1, tzinfo=UTC)
+
+
 @pytest.fixture
 def building(db: Session) -> Building:
     building = Building(name="Test building", join_code=uuid.uuid4().hex[:8])

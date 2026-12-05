@@ -178,7 +178,9 @@ def set_residents(
     spot_id: uuid.UUID, body: ResidentsIn, admin: BuildingAdmin, db: DbSession, now: Now
 ) -> AdminSpotOut:
     """Replace the list of residents assigned to the spot."""
-    spot = spot_service.set_residents(db, admin.building.id, admin.user_id, spot_id, body.user_ids)
+    spot = spot_service.set_residents(
+        db, admin.building.id, admin.user_id, spot_id, body.user_ids, now
+    )
     db.commit()
     return _one(db, admin.building.id, spot, now)
 

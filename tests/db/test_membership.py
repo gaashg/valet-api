@@ -21,13 +21,13 @@ from sqlalchemy.orm import Session
 
 from app.errors import ApiError
 from app.mail.sender import get_mailer
-from app.models import AuditLog, Building, Invite, Profile, Role, Spot
-from app.models.enums import InviteKind, MemberRole, MemberStatus
+from app.models import AuditLog, Booking, Building, Invite, Profile, Role, Spot
+from app.models.enums import BookingStatus, InviteKind, MemberRole, MemberStatus
 from app.services.members import Contact, accept_invite, hash_token
 from app.services.spots import assign, residents_of
-from app.timeslots import utc_now
+from app.timeslots import Interval, utc_now
 from tests.auth_helpers import bearer
-from tests.db.conftest import Clock, emails_counted, make_member, make_profile
+from tests.db.conftest import LONG_AGO, Clock, emails_counted, make_member, make_profile
 from tests.fake_mail import FakeMailer
 
 pytestmark = pytest.mark.db
@@ -57,7 +57,7 @@ def status_of(db: Session, building: Building, profile: Profile) -> MemberStatus
 
 
 def give_spot(db: Session, spots: list[Spot], number: str, profile: Profile) -> None:
-    assign(spot(spots, number), profile.user_id)
+    assign(spot(spots, number), profile.user_id, LONG_AGO)
     db.commit()
 
 
@@ -526,6 +526,88 @@ def test_accept_replace_invite(
     actions = db.scalars(sa.select(AuditLog.action)).all()
     assert "member.left" in actions
     assert "invite.accept" in actions
+
+
+def spot_booking(db: Session, number: str, spots: list[Spot], by: Profile, start, hours=1):
+    booking = Booking(
+        building_id=spot(spots, number).building_id,
+        spot_id=spot(spots, number).id,
+        user_id=by.user_id,
+        period=Interval(start, start + timedelta(hours=hours)).as_range(),
+        status=BookingStatus.CONFIRMED,
+    )
+    db.add(booking)
+    db.commit()
+    return booking
+
+
+def listed(client: TestClient, profile: Profile) -> list[str]:
+    response = client.get("/api/spots/bookings", headers=bearer(profile.user_id))
+    return [b["id"] for b in response.json()["bookings"]]
+
+
+def test_a_new_tenant_doesnt_see_who_booked_from_the_old_one(
+    client: TestClient,
+    db: Session,
+    clock: Clock,
+    as_admin: dict[str, str],
+    resident: Profile,
+    building: Building,
+    spots: list[Spot],
+) -> None:
+    """CR-23: A holds 12 and B books it. A is replaced, and C sees none of B's bookings."""
+    old_tenant = make_profile(db, "old@example.org")
+    make_member(db, building, old_tenant)
+    give_spot(db, spots, "12", old_tenant)
+    booker = make_profile(db, "booker@example.org", name="רון שלום")
+    make_member(db, building, booker)
+    past = spot_booking(db, "12", spots, booker, clock.now - timedelta(days=2))
+    past.status = BookingStatus.COMPLETED
+    spot_booking(db, "12", spots, booker, clock.now + timedelta(hours=3))  # cancelled below
+    db.commit()
+    assert len(listed(client, old_tenant)) == 2
+
+    token = token_of(invite(client, as_admin, "replace", ["12"]))
+    accepted = client.post(
+        "/api/invites/accept", json={"token": token, **CONTACT}, headers=bearer(resident.user_id)
+    )
+    assert accepted.status_code == 200
+    assert listed(client, resident) == []
+
+    clock.now += timedelta(hours=1)
+    mine = spot_booking(db, "12", spots, booker, clock.now + timedelta(hours=1))
+    assert listed(client, resident) == [str(mine.id)]
+
+
+def test_a_spot_moved_to_another_resident_hides_the_earlier_bookers(
+    client: TestClient,
+    db: Session,
+    clock: Clock,
+    as_admin: dict[str, str],
+    resident: Profile,
+    building: Building,
+    spots: list[Spot],
+) -> None:
+    """CR-23: the admin moves 12 from one existing resident to another."""
+    holder = make_profile(db, "holder@example.org")
+    make_member(db, building, holder)
+    make_member(db, building, resident)
+    give_spot(db, spots, "12", holder)
+    give_spot(db, spots, "7", resident)
+    booker = make_profile(db, "booker@example.org", name="רון שלום")
+    make_member(db, building, booker)
+    past = spot_booking(db, "12", spots, booker, clock.now - timedelta(days=2))
+    past.status = BookingStatus.COMPLETED
+    upcoming = spot_booking(db, "12", spots, booker, clock.now + timedelta(hours=3))
+
+    moved = client.put(
+        f"/api/admin/spots/{spot(spots, '12').id}/residents",
+        json={"user_ids": [str(resident.user_id)]},
+        headers=as_admin,
+    )
+    assert moved.status_code == 200
+    # A booking still to come is on the new holder's spot, so they see it.
+    assert listed(client, resident) == [str(upcoming.id)]
 
 
 def test_a_replace_invite_never_removes_an_admin(

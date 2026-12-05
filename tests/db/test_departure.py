@@ -40,7 +40,7 @@ from app.models.enums import BookingStatus, CancelReason, MemberStatus, RequestS
 from app.services.spots import assign, residents_of
 from app.timeslots import Interval
 from tests.auth_helpers import bearer
-from tests.db.conftest import Clock, make_member, make_profile
+from tests.db.conftest import LONG_AGO, Clock, make_member, make_profile
 from tests.db.notify_helpers import (
     at,
     book,
@@ -194,7 +194,7 @@ def test_a_spot_with_another_resident_stays_as_it_is(
     spot12 = spots[1]
     partner = make_profile(db, "partner@example.org", name="שירה")
     make_member(db, building, partner)
-    assign(spot12, partner.user_id)
+    assign(spot12, partner.user_id, LONG_AGO)
     db.commit()
     free(db, spot12, at(10), at(14))
     later = book(client, people["booker"], spot12, at(10), at(12))

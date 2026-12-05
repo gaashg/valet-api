@@ -29,7 +29,7 @@ from app.models.enums import BookingStatus
 from app.services.spots import assign
 from app.timeslots import Interval
 from tests.auth_helpers import bearer
-from tests.db.conftest import Clock
+from tests.db.conftest import LONG_AGO, Clock
 from tests.db.notify_helpers import (
     at,
     book,
@@ -399,7 +399,7 @@ def test_two_spots_count_one_by_one(client: TestClient, clock: Clock, db: Sessio
 def test_an_owner_of_two_spots_chooses_one(
     client: TestClient, db: Session, people, spots, building
 ) -> None:
-    assign(db.get_one(Spot, spots[1].id), people["owner7"].user_id)
+    assign(db.get_one(Spot, spots[1].id), people["owner7"].user_id, LONG_AGO)
     db.commit()
     item = ask(client, people["booker"])
     seen = get(client, people["owner7"], item["id"])

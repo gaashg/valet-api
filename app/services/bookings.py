@@ -498,17 +498,27 @@ def spot_bookings(
 ) -> list[SpotBooking]:
     """Bookings on the caller's spots, of the last 30 days and the future (design 7.6 item 7).
 
-    On each spot, only bookings that end after the caller was assigned to it: a new
-    holder doesn't see who booked the spot from the one before (CR-23). An entry without
-    a time (assigned before CR-23) keeps the full 30 days.
+    On each spot, only bookings of the caller's own time there: a new holder doesn't see
+    who booked the spot from the one before (CR-23). A booking counts if it ends after
+    the caller got the spot and wasn't cancelled before that. A replace invite cancels
+    the old holder's future bookings and assigns the new one at the same moment, so
+    those stay hidden too. An entry without a time (assigned before CR-23) keeps the
+    full 30 days.
     """
     oldest = now - HISTORY
     mine = []
     for spot in building_spots(db, building.id):
-        if user_id in residents_of(spot):
-            since = assigned_since(spot, user_id)
-            after = max(oldest, since) if since else oldest
-            mine.append(sa.and_(Booking.spot_id == spot.id, sa.func.upper(Booking.period) > after))
+        if user_id not in residents_of(spot):
+            continue
+        since = assigned_since(spot, user_id)
+        if since is None:
+            rule = sa.func.upper(Booking.period) > oldest
+        else:
+            rule = sa.and_(
+                sa.func.upper(Booking.period) > max(oldest, since),
+                sa.or_(Booking.cancelled_at.is_(None), Booking.cancelled_at > since),
+            )
+        mine.append(sa.and_(Booking.spot_id == spot.id, rule))
     if not mine:
         return []
     rows = db.execute(

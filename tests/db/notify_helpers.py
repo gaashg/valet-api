@@ -25,7 +25,7 @@ from app.models.enums import MemberRole
 from app.services.spots import assign
 from app.timeslots import Interval
 from tests.auth_helpers import bearer
-from tests.db.conftest import make_member, make_profile
+from tests.db.conftest import LONG_AGO, make_member, make_profile
 from tests.fake_channels import FakeDevice
 
 SECRET = "test-internal-route-secret-0123456789abcdef"
@@ -46,7 +46,7 @@ def make_people(db: Session, building: Building, spots: list[Spot]) -> dict[str,
     for (key, name), spot in zip(names.items(), spots, strict=True):
         profile = make_profile(db, f"{key}@example.org", name=name)
         make_member(db, building, profile)
-        assign(spot, profile.user_id)
+        assign(spot, profile.user_id, LONG_AGO)
         people[key] = profile
     admin = make_profile(db, "admin@example.org", name="ועד הבית")
     make_member(db, building, admin, role=MemberRole.BUILDING_ADMIN)

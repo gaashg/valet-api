@@ -104,7 +104,7 @@ def build_app(database_url: str, web_origin: str):
     from app.services.spots import assign
     from app.timeslots import floor_slot
     from tests.auth_helpers import fake_verifier
-    from tests.db.conftest import migrate
+    from tests.db.conftest import LONG_AGO, migrate
     from tests.fake_gotrue import TOTP_CODE, FakeGoTrue, FakeUser
     from tests.fake_mail import FakeMailer
 
@@ -164,7 +164,7 @@ def build_app(database_url: str, web_origin: str):
                     )
                 )
                 if spot:
-                    assign(spots[spot], profile.user_id)
+                    assign(spots[spot], profile.user_id, LONG_AGO)
                 user = FakeUser(str(profile.user_id), alias_of(profile), PASSWORD, confirmed=True)
                 if role == "building_admin":
                     user.factors.append(
