@@ -30,7 +30,7 @@ from app.services.notifications import OUTBOX, notify
 from app.services.spots import assign
 from app.strings import TELEGRAM
 from tests.auth_helpers import bearer
-from tests.db.conftest import Clock, make_member, make_profile
+from tests.db.conftest import Clock, emails_counted, make_member, make_profile
 from tests.db.notify_helpers import (
     SECRET,
     at,
@@ -241,6 +241,25 @@ def test_join_tells_the_admins_and_approval_tells_the_resident(
     assert to == "new@example.org"
     assert email.subject == "ברוכים הבאים לשכנייה של Test building"
     assert "https://app.test.invalid/" in email.text
+
+
+def test_an_email_past_the_budget_is_skipped_for_good(
+    client: TestClient,
+    clock: Clock,
+    db: Session,
+    people: dict,
+    building: Building,
+    channels: FakeChannels,
+) -> None:
+    newcomer = make_profile(db, "new@example.org", name="רון שלום")
+    make_member(db, building, newcomer, status=MemberStatus.PENDING)
+    emails_counted(db, 350, clock.now)  # what is left is for sign-in emails
+    path = f"/api/admin/members/{newcomer.user_id}/approve"
+    assert client.post(path, headers=bearer(people["admin"].user_id, aal="aal2")).status_code == 204
+    [row] = [r for r in rows(db) if r.recipient_id == newcomer.user_id]
+    assert (row.delivery["email"], row.delivery["state"]) == ("skipped", "done")
+    tick(client)
+    assert channels.mailer.sent == []
 
 
 # --- channels: fallback, retry, cleanup ----------------------------------------------

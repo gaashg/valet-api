@@ -32,7 +32,7 @@ from app.models import (
     Spot,
 )
 from app.models.enums import MemberRole, MemberStatus
-from app.services import members, retention
+from app.services import mail_budget, members, retention
 from app.services.accounts import MAX_EMAIL_LENGTH, clean_email, find_profile
 from app.services.notifications import DEVICE_CHANNELS
 from app.services.settings import set_system_values, system_values
@@ -199,8 +199,8 @@ class UsageOut(BaseModel):
     storage_limit_bytes: int
     active_users: int  # signed in over the last 30 days; all accounts without Supabase
     active_users_limit: int
-    # Notification emails sent in the last 24 hours. Supabase's sign-in emails go through
-    # the same Gmail account and are not counted here.
+    # Emails counted in the last 24 hours (CR-21): sign-in emails, notifications and
+    # invites, all through the one Gmail account.
     emails_today: int
     emails_limit: int
     last_tick: datetime | None  # every 5 minutes; much older means the scheduler stopped
@@ -254,9 +254,7 @@ def usage(_: SystemAdmin, db: DbSession, now: Now) -> UsageOut:
         storage_limit_bytes=STORAGE_LIMIT,
         active_users=active,
         active_users_limit=ACTIVE_USERS_LIMIT,
-        emails_today=notifications(
-            outcome("email") == "sent", Notification.created_at > now - timedelta(days=1)
-        ),
+        emails_today=mail_budget.counted(db, now),
         emails_limit=EMAILS_PER_DAY_LIMIT,
         last_tick=retention.last_tick(db),
         last_ok_tick=retention.last_tick(db, retention.HEALTHY_KEY),

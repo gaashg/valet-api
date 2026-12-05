@@ -42,7 +42,7 @@ class Notification(Base):
         "content_enc", EncryptedJSON("notifications.content")
     )
     read_at: Mapped[datetime | None]
-    # Per channel: {"push": {"status": "sent", "at": ...}, "telegram": {...}}. No content.
+    # The outcome per channel, never the content: Delivery in app/services/notifications.py.
     delivery: Mapped[dict[str, Any]] = mapped_column(server_default=sa.text("'{}'::jsonb"))
     dedupe_key: Mapped[str | None] = mapped_column(sa.String(200), unique=True)
     # Held until then, for example a request waiting for the recipient's request hours.

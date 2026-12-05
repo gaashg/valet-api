@@ -25,7 +25,7 @@ from app.mail.sender import Mailer, get_mailer
 from app.mail.templates import render
 from app.models import Invite, Profile, Role
 from app.models.enums import InviteKind, MemberRole, MemberStatus
-from app.services import members, notifications
+from app.services import mail_budget, members, notifications
 from app.services.accounts import MAX_EMAIL_LENGTH, clean_email
 from app.services.members import MAX_SPOTS_PER_REQUEST, MemberAction
 from app.services.spots import building_spots, spot_numbers, spots_held_by
@@ -133,7 +133,9 @@ def create_invite(
     db.commit()
     link = members.invite_link(token)
     emailed = False
-    if email is not None:
+    if email is not None and not mail_budget.spend_invite(db, admin.building.id, now):
+        log.warning("invite email skipped: the email budget is used up")
+    elif email is not None:
         try:
             mailer.send(email, render("building_invite", building=admin.building.name, link=link))
             emailed = True

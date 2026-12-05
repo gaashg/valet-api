@@ -38,7 +38,7 @@ from app.auth.access import get_token_verifier
 from app.config import normalize_database_url
 from app.db.session import create_db_engine, get_session
 from app.main import create_app
-from app.models import Base, Building, Profile, Role, Spot
+from app.models import Base, Building, Profile, RateHit, Role, Spot
 from app.models.enums import MemberRole, MemberStatus
 from app.security.runtime import get_email_hasher
 from app.timeslots import get_now
@@ -129,6 +129,15 @@ def spots(db: Session, building: Building) -> list[Spot]:
     db.add_all(spots)
     db.commit()
     return spots
+
+
+def emails_counted(
+    db: Session, count: int, at: datetime, bucket: str = "mail:global", value: str = "all"
+) -> None:
+    """Count emails against the day's budget (app/services/mail_budget.py) at once."""
+    key = get_email_hasher().rate_key(value)
+    db.add_all(RateHit(bucket=bucket, key=key, at=at) for _ in range(count))
+    db.commit()
 
 
 def make_profile(db: Session, email: str, name: str = "דנה כהן") -> Profile:

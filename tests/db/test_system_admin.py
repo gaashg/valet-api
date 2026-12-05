@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session
 from app.models import AuditLog, Building, Notification, Profile, Role
 from app.models.enums import MemberRole, MemberStatus
 from tests.auth_helpers import bearer
-from tests.db.conftest import Clock, make_member, make_profile
+from tests.db.conftest import Clock, emails_counted, make_member, make_profile
 from tests.db.notify_helpers import tick
 
 pytestmark = pytest.mark.db
@@ -193,8 +193,8 @@ def test_usage_counts_emails_faults_and_the_last_tick(
         )
         db.commit()
 
-    sent(1, state="done", tries=1, email="sent")  # an email today
-    sent(30, state="done", tries=1, email="sent")  # yesterday's: not today
+    emails_counted(db, 2, clock.now - timedelta(hours=1))  # today: any kind of email
+    emails_counted(db, 1, clock.now - timedelta(hours=30))  # yesterday's: not today
     sent(48, state="done", tries=3, push="failed")  # failed
     sent(48, state="done", tries=1, push="too_large")  # no device could take it (CR-15)
     sent(48, state="done", tries=1, push="failed", email="sent")  # reached them by email
@@ -205,7 +205,7 @@ def test_usage_counts_emails_faults_and_the_last_tick(
     assert body["database_bytes"] > 0
     assert body["storage_bytes"] is None  # plain PostgreSQL has no Supabase Storage
     assert body["active_users"] == 1  # without Supabase Auth: every profile
-    assert body["emails_today"] == 1
+    assert body["emails_today"] == 2
     assert body["notifications_failed"] == 2
     assert body["notifications_retrying"] == 1
     assert body["last_tick"] is None

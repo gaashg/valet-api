@@ -199,6 +199,7 @@ def _count_email(db: DbSession, request: Request, email: str, now: Now) -> None:
     """Every auth email request counts, whether the account exists or not."""
     hits = [
         (attempts.MAIL_EMAIL, attempts.email_key(email)),
+        (attempts.MAIL_EMAIL_DAY, attempts.email_key(email)),
         (attempts.MAIL_ADDRESS, _address(request)),
     ]
     attempts.take(db, hits, now)

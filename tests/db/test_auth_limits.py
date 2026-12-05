@@ -235,6 +235,16 @@ def test_five_emails_an_hour_per_address(
     assert client.post("/api/auth/magic-link", json={"email": EMAIL}).status_code == 202
 
 
+def test_ten_emails_a_day_per_address(client: TestClient, gotrue: FakeGoTrue, clock: Clock) -> None:
+    for _ in range(2):
+        for _ in range(5):
+            assert client.post("/api/auth/magic-link", json={"email": EMAIL}).status_code == 202
+        clock.now += timedelta(hours=1, seconds=1)
+    assert client.post("/api/auth/magic-link", json={"email": EMAIL}).status_code == 429
+    clock.now += timedelta(days=1)
+    assert client.post("/api/auth/magic-link", json={"email": EMAIL}).status_code == 202
+
+
 def test_twenty_emails_an_hour_from_one_address(client: TestClient, gotrue: FakeGoTrue) -> None:
     here = {"headers": {"x-real-ip": "203.0.113.5"}}
     for n in range(20):
@@ -252,7 +262,7 @@ def test_no_email_or_address_is_stored(client: TestClient, db: Session, gotrue: 
     login(client, EMAIL, WRONG, headers={"x-real-ip": "203.0.113.5"})
     client.post("/api/auth/magic-link", json={"email": EMAIL})
     keys = list(db.scalars(sa.select(RateHit.key)))
-    assert len(keys) == 4
+    assert len(keys) == 5  # login: email, address; email: hour, day, address
     hasher = get_email_hasher()
     for key in keys:
         assert len(key) == 32

@@ -115,7 +115,14 @@ def test_message_rules(client: TestClient, people: dict) -> None:
     for _ in range(3):
         send(client, people["admin"], text=TEXT)
     assert send(client, people["admin"], 429, text=TEXT)["code"] == "TOO_MANY_MESSAGES"
-    send(client, people["admin"], text=TEXT, user_id=str(people["booker"].user_id))
+    # Ten a day to one resident (CR-21); another resident can still get one.
+    booker = str(people["booker"].user_id)
+    for _ in range(10):
+        send(client, people["admin"], text=TEXT, user_id=booker)
+    assert send(client, people["admin"], 429, text=TEXT, user_id=booker)["code"] == (
+        "TOO_MANY_MESSAGES"
+    )
+    send(client, people["admin"], text=TEXT, user_id=str(people["owner7"].user_id))
 
 
 def test_a_big_building_hears_the_rest_from_the_tick(

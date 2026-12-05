@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 
 from app.mail.sender import get_mailer
 from app.models import Profile
+from tests.db.conftest import Clock, emails_counted
 from tests.fake_mail import FakeMailer
 from tests.test_webhooks import sign
 
@@ -126,6 +127,16 @@ def test_sending_failure_is_reported_to_supabase(
     response = post(client, payload(resident.user_id))
     assert response.status_code == 500
     assert response.json()["error"]["message"] == "sending failed"
+
+
+def test_nothing_is_sent_past_the_days_budget(
+    client: TestClient, db: Session, clock: Clock, mailer: FakeMailer, resident: Profile
+) -> None:
+    emails_counted(db, 450, clock.now)
+    response = post(client, payload(resident.user_id, "magiclink"))
+    assert response.status_code == 429
+    assert response.json()["error"]["message"] == "email budget used up"
+    assert mailer.sent == []
 
 
 def test_hook_is_not_in_the_api_document(client: TestClient) -> None:

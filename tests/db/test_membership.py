@@ -27,7 +27,7 @@ from app.services.members import Contact, accept_invite, hash_token
 from app.services.spots import assign, residents_of
 from app.timeslots import utc_now
 from tests.auth_helpers import bearer
-from tests.db.conftest import Clock, make_member, make_profile
+from tests.db.conftest import Clock, emails_counted, make_member, make_profile
 from tests.fake_mail import FakeMailer
 
 pytestmark = pytest.mark.db
@@ -425,6 +425,21 @@ def test_invite_email_failure_still_gives_the_link(
     response = invite(client, as_admin, "add", [], email="new@example.org")
     assert response.status_code == 201
     assert response.json()["emailed"] is False
+
+
+def test_invite_emails_stop_at_30_a_building_a_day(
+    client: TestClient,
+    db: Session,
+    clock: Clock,
+    building: Building,
+    as_admin: dict[str, str],
+    mailer: FakeMailer,
+) -> None:
+    emails_counted(db, 30, clock.now, "mail:invite", f"building:{building.id}")
+    response = invite(client, as_admin, "add", [], email="new@example.org")
+    assert response.status_code == 201
+    assert response.json()["emailed"] is False  # the screen shows the link to pass on
+    assert mailer.sent == []
 
 
 def test_invite_input_errors(

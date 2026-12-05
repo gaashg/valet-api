@@ -60,6 +60,7 @@ LOGIN_EMAIL = Limit("login:email", 10, timedelta(minutes=15))
 LOGIN_ADDRESS = Limit("login:address", 50, timedelta(minutes=15))
 MFA_USER = Limit("mfa:user", 10, timedelta(minutes=15))
 MAIL_EMAIL = Limit("mail:email", 5, timedelta(hours=1))
+MAIL_EMAIL_DAY = Limit("mail:email:day", 10, timedelta(days=1))  # on top of the hourly 5
 MAIL_ADDRESS = Limit("mail:address", 20, timedelta(hours=1))
 # Wrong building codes per person. A code shows the building's name and spot numbers,
 # and 8 characters can be guessed only with many tries.
@@ -108,21 +109,37 @@ def take(db: Session, hits: list[tuple[Limit, str]], now: datetime) -> list[int]
     parallel requests check one at a time and each sees the hits before it. Returns the
     new hits' ids, for ``give_back``.
     """
+    ids, wait = _take(db, hits, now)
+    if wait is not None:
+        raise ApiError(429, "RATE_LIMITED", headers={"Retry-After": str(wait)})
+    return ids
+
+
+def try_take(db: Session, hits: list[tuple[Limit, str]], now: datetime) -> list[int] | None:
+    """Like ``take``, but answers None, counting nothing, instead of raising."""
+    ids, wait = _take(db, hits, now)
+    return None if wait is not None else ids
+
+
+def _take(
+    db: Session, hits: list[tuple[Limit, str]], now: datetime
+) -> tuple[list[int], int | None]:
+    """The new hits' ids, or the seconds to wait if a limit is reached."""
     if not hits:
-        return []
+        return [], None
     keyed = [(limit, _key(value)) for limit, value in hits]
     for lock_id in sorted({_lock_id(limit.bucket, key) for limit, key in keyed}):
         db.execute(sa.select(sa.func.pg_advisory_xact_lock(lock_id)))
     waits = [w for limit, value in hits if (w := retry_after(db, limit, value, now)) is not None]
     if waits:
         db.rollback()  # releases the locks
-        raise ApiError(429, "RATE_LIMITED", headers={"Retry-After": str(max(waits))})
+        return [], max(waits)
     rows = [RateHit(bucket=limit.bucket, key=key, at=now) for limit, key in keyed]
     db.add_all(rows)
     db.flush()
     ids = [row.id for row in rows]
     db.commit()
-    return ids
+    return ids, None
 
 
 def give_back(db: Session, ids: list[int]) -> None:

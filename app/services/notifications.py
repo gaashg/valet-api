@@ -18,8 +18,8 @@ Channels: the app's center always. Then the preferred device channel, push or
 Telegram, and the other one only when the preferred one isn't connected or fails
 (open issue 7). Some kinds also go by email.
 
-``delivery`` records the outcome per channel, and never the content:
-``{"state": "done" | "retry", "tries": 1, "push": "sent", "telegram": "failed"}``.
+``delivery`` records the outcome per channel, and never the content (``Delivery``).
+An email over the day's budget is ``skipped``, not ``failed``: no retry (CR-21).
 """
 
 import hashlib
@@ -30,7 +30,7 @@ import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, Literal, TypedDict
 from zoneinfo import ZoneInfo
 
 import sqlalchemy as sa
@@ -45,6 +45,7 @@ from app.notify import channels as channel_config
 from app.notify.messages import KINDS, Message, render, unreadable
 from app.notify.telegram import Button, TelegramBot, TelegramResult
 from app.notify.webpush import MAX_PLAINTEXT, PayloadTooLarge, PushResult, PushSender, Subscription
+from app.services import mail_budget
 from app.services.spots import active_residents_of
 from app.strings import TELEGRAM
 from app.text import cut_text
@@ -67,6 +68,17 @@ DEFAULT_PREFS: dict[str, bool] = {
     "guest_vacated": False,
 }
 DEVICE_CHANNELS = (NotificationChannel.PUSH, NotificationChannel.TELEGRAM)
+
+
+class Delivery(TypedDict, total=False):
+    """``Notification.delivery``: one flat record, the outcome per channel. Never content."""
+
+    state: Literal["done", "retry"]  # "retry": the tick sends it again
+    tries: int
+    push: str  # PushResult: sent, failed, gone, too_large
+    telegram: str  # TelegramResult: sent, failed, gone
+    email: Literal["sent", "failed", "skipped"]  # skipped: the email budget ran out
+    error: Literal["unreadable", "exception"]  # the last try raised
 
 
 # --- writing -------------------------------------------------------------------------
@@ -283,8 +295,16 @@ def _telegram(profile: Profile, chat_id: str, message: Message, bot: TelegramBot
 
 
 def _email(
-    db: Session, profile: Profile, row: Notification, message: Message, template: str
+    db: Session,
+    profile: Profile,
+    row: Notification,
+    message: Message,
+    template: str,
+    now: datetime,
 ) -> str:
+    if not mail_budget.spend(db, mail_budget.OTHER, now):
+        log.warning("notification email skipped: the day's email budget is used up")
+        return "skipped"
     building = db.get(Building, row.building_id) if row.building_id else None
     values = {
         "building": building.name if building else "",
@@ -337,7 +357,7 @@ def deliver(db: Session, row: Notification, now: datetime, *, every_channel: boo
     if template is None and fallback and not device_sent and (not retry or last_try):
         template = fallback
     if template and record.get("email") != "sent":
-        record["email"] = _email(db, profile, row, message, template)
+        record["email"] = _email(db, profile, row, message, template, now)
         retry = retry or record["email"] == "failed"
     record["tries"] = record.get("tries", 0) + 1
     record["state"] = "retry" if retry and record["tries"] < MAX_TRIES else "done"

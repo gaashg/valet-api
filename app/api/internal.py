@@ -36,7 +36,14 @@ from app.mail.templates import render
 from app.models import Profile
 from app.models.enums import NotificationChannel
 from app.notify import channels as channel_config
-from app.services import ending, notifications, occupied, parking_requests, retention
+from app.services import (
+    ending,
+    mail_budget,
+    notifications,
+    occupied,
+    parking_requests,
+    retention,
+)
 from app.services.availability import expand_due_rules
 from app.services.bookings import start_due_bookings
 from app.strings import TELEGRAM
@@ -93,6 +100,7 @@ def send_auth_email(
     db: DbSession,
     verifier: Annotated[WebhookVerifier, Depends(get_email_hook_verifier)],
     mailer: Annotated[Mailer, Depends(get_mailer)],
+    now: Now,
 ) -> Any:
     """Supabase's Send Email hook: Supabase knows only the alias, so we send the email.
 
@@ -122,6 +130,9 @@ def send_auth_email(
     values = {"code": data.token}
     if template != "reauthentication":
         values["link"] = confirmation_link(data.email_action_type, data.token_hash)
+    if not mail_budget.spend(db, mail_budget.AUTH, now):
+        log.error("auth email hook: the day's email budget is used up")
+        return _hook_error(429, "email budget used up")
     try:
         mailer.send(profile.email, render(template, **values))
     except Exception as error:  # any failure goes back to Supabase as an error
