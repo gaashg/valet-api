@@ -155,10 +155,11 @@ EMAILS: dict[str, dict[str, str]] = {
             "לשאלות אפשר לפנות לוועד הבית."
         ),
     },
-    # A message from the building admin (design 7.2 item 7). {text} is the admin's text.
+    # A message from the building admin (design 7.2 item 7): only a notice and a link,
+    # so the admin's text stays in the app and not in the mailboxes (design review DR-3).
     "building_message": {
         "subject": "הודעה מהוועד של {building}",
-        "body": "{text}\n\nההודעה נשלחה מהוועד דרך שכנייה:\n{link}",
+        "body": "יש הודעה חדשה מהוועד: {link}",
     },
 }
 
@@ -223,16 +224,19 @@ NOTIFICATIONS: dict[str, dict[str, str]] = {
         "title": "חנייה {spot} תפוסה",
         "body": "הבעלים של חנייה {spot} הגיעו ומחכים. אפשר לפנות?",
     },
+    # To every resident, so it says nothing about who is home (design review DR-1).
     "spot_occupied_all": {
-        "title": "מישהו חונה בחנייה {spot}?",
-        "body": "הבעלים של חנייה {spot} הגיעו והחנייה תפוסה. אם הרכב שלך שם, אפשר לפנות?",
+        "title": "רכב חונה בחנייה {spot} בלי הזמנה",
+        "body": "אם הרכב שלך שם, אפשר לפנות?",
     },
+    # The answers to a report. The lock screen shows the body too, so neither has the
+    # name: only the notification center does, from NOTIFICATIONS_IN_APP (DR-13).
     "occupied_coming": {
-        "title": "{name}: מפנה תוך 5 דקות",
-        "body": "חנייה {spot}",
+        "title": "חנייה {spot}: מפנים תוך 5 דקות",
+        "body": "אפשר לראות באפליקציה מי עונה.",
     },
     "occupied_not_me": {
-        "title": "{name}: זה לא אני",
+        "title": "חנייה {spot}: זה לא הרכב של המזמין",
         "body": "ההודעה על חנייה {spot} נשלחה לכל הדיירים בבניין.",
     },
     # Parking requests (design 7.9, 10.2). The only kind with a name on the lock screen.
@@ -287,6 +291,15 @@ NOTIFICATIONS: dict[str, dict[str, str]] = {
     "tick_failed": {
         "title": "משימה מתוזמנת נכשלה",
         "body": "נכשלו: {jobs}. הפרטים ביומן של Vercel.",
+    },
+}
+# The notification center's text for kinds where it may say more than the lock screen:
+# a first name. Push and Telegram always use NOTIFICATIONS (design 6.2, DR-13).
+NOTIFICATIONS_IN_APP = {
+    "occupied_coming": {"title": "{name}: מפנה תוך 5 דקות", "body": "חנייה {spot}"},
+    "occupied_not_me": {
+        "title": "{name}: זה לא אני",
+        "body": "ההודעה על חנייה {spot} נשלחה לכל הדיירים בבניין.",
     },
 }
 # A stored notification that no longer renders, in the notification center.

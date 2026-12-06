@@ -123,7 +123,7 @@ def test_coming_tells_the_reporter(client: TestClient, people, spots, running: s
 
     notice = center(client, people["owner7"])["items"][0]
     assert notice["kind"] == "occupied_coming"
-    assert notice["title"] == "דנה: מפנה תוך 5 דקות"
+    assert notice["title"] == "דנה: מפנה תוך 5 דקות"  # the center may name the person
     assert timeline(get(client, people["owner7"], item["id"]))[-1] == ("answer", "דנה")
     for other in ("owner12", "admin"):
         assert kinds(client, people[other]) == []
@@ -209,6 +209,22 @@ def test_the_buttons_open_the_report_with_the_answer(
         "not_me": f"/occupied/{item['id']}?answer=not_me",
     }
     assert channels.push_service.sent[0].headers["Urgency"] == "high"
+
+
+def test_an_answer_names_nobody_on_the_lock_screen(
+    client: TestClient, people, spots, running: str, channels: FakeChannels
+) -> None:
+    """The push shows its title and body on a locked phone, so neither names the person
+    who answered. Only the notification center does (design 6.2, design review DR-13)."""
+    device = subscribe(client, people["owner7"])
+    item = report(client, people["owner7"], spots[0])
+    answer(client, people["booker"], item["id"], "not_me")
+    pushed = [m for m in channels.push_service.to(device) if "דנה" in str(m)]
+    assert pushed == []
+    [message] = [m for m in channels.push_service.to(device)]
+    assert message["title"] == "חנייה 7: זה לא הרכב של המזמין"
+    notice = center(client, people["owner7"])["items"][0]
+    assert notice["title"] == "דנה: זה לא אני"
 
 
 # --- one report, and its limits ------------------------------------------------------

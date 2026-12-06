@@ -27,6 +27,7 @@ from app.strings import (
     DAY_WORDS,
     NOTIFICATION_UNREADABLE,
     NOTIFICATIONS,
+    NOTIFICATIONS_IN_APP,
     ONE_SPOT,
     PROGRESS,
     SPOTS,
@@ -162,7 +163,11 @@ def _path(template: str, values: dict[str, str]) -> str | None:
         return None
 
 
-def render(kind: str, content: dict[str, Any], zone: ZoneInfo, now: datetime) -> Message:
+def render(
+    kind: str, content: dict[str, Any], zone: ZoneInfo, now: datetime, *, in_app: bool = False
+) -> Message:
+    """The text of a notification. ``in_app`` is the notification center's text, which
+    may name a person; push, Telegram and email never get it (DR-13)."""
     values: dict[str, str] = {k: str(v) for k, v in content.items()}
     if "start" in content and "end" in content:
         start = datetime.fromisoformat(content["start"])
@@ -176,7 +181,7 @@ def render(kind: str, content: dict[str, Any], zone: ZoneInfo, now: datetime) ->
         values["reason"] = CANCEL_REASONS.get(content["reason"], "")
     if "count" in content:
         _counts(content, values)
-    template = NOTIFICATIONS[kind]
+    template = (in_app and NOTIFICATIONS_IN_APP.get(kind)) or NOTIFICATIONS[kind]
     spec = KINDS[kind]
     actions = []
     for key, url in spec.actions:

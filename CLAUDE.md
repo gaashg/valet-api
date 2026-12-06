@@ -73,8 +73,9 @@ app/
   security/        field encryption (AES-GCM), keyrings, email hash
 migrations/        Alembic; versions/NNNN_<slug>.py
 ops/               what the admin runs by hand: tick-schedule.sql (pg_cron, once per
-                   Supabase project), backup.md (backup setup, restore and the drill)
-vercel.json        the daily keepalive cron
+                   Supabase project), backup.md (backup setup, restore and the drill),
+                   gmail-cleanup.gs (deletes old sent mail in the system Gmail)
+vercel.json        the region (fra1, next to the database) and the daily keepalive cron
 devtools/          local-only helpers: portable PostgreSQL, the license header tool,
                    e2e_server.py (the real API for the web app's Playwright tests, with
                    the fakes below and /__e2e routes to reseed; never deployed)
@@ -121,12 +122,19 @@ Spot residents: each entry of `spots.assigned_residents` is `{"user": <id>, "sin
 - **Supabase Auth.** Only `app/auth/gotrue.py` talks to it. Supabase sees only the email alias, never the real email. Routes that start from an email answer the same whether the account exists or not.
 - **Retries.** A route that creates bookings or requests takes `ClientKey` (`app/api/idempotency.py`) and stores the key's hash on the rows it makes (`client_key`). A repeat with the same `Idempotency-Key` answers with those rows. Look them up after the lock that orders the caller's calls (the role row, or the request row), so a repeat that runs alongside the first sees what the first made (web CR-4).
 - **Logging.** Never log personal data, decrypted values, tokens or keys. Error messages from `app.security` never include them.
+- **Notifications.** A notification's `dedupe_key` names only a booking, request or report id, never a spot, a person or an owner (design review DR-10). Push and Telegram text is lock-screen safe: no names, except where design 6.2 allows one. A name for the notification center goes in `NOTIFICATIONS_IN_APP`.
 - **Tests.** Every rule that prevents a double booking or a data leak gets a test (design 14.2). Database behavior is tested against real PostgreSQL, never SQLite.
 - **Language.** Code, comments and commits are in English. UI strings are in Hebrew, in one strings file.
 - **License (AGPL-3.0-or-later, with the attribution terms in `NOTICE`).**
   - Every source file starts with the license header, in its language's comment syntax: `#` for Python and the Mako migration template, `--` for SQL. Empty files don't need one. The header goes before the module docstring. `tests/test_license_headers.py` fails without it; `uv run python -m devtools.license_headers` adds it.
   - A new dependency needs a license compatible with the AGPL: MIT, BSD, ISC, Apache-2.0, MPL-2.0, PSF, LGPL, GPL-3.0 or AGPL-3.0. Never GPL-2.0-only, proprietary or non-commercial.
   - `GET /api/about` gives the license, the credit and `SOURCE_CODE_URL` (AGPL section 13). The web app's about screen shows them.
+
+## Before you commit
+
+- Does the change alter what is stored, who sees it, or for how long? Then update design 6.1 and 6.6 and the privacy policy (`../docs/privacy-policy.md`), or note it in `../PROGRESS.md` for the owner.
+- Does it differ from `../docs/design.md`? Then update the design, or open an issue in `../docs/open-issues.md`.
+- The repo is public: check the staged diff for secrets and personal details.
 
 ## Database for tests
 

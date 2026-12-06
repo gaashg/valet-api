@@ -81,7 +81,9 @@ def test_a_message_to_the_building_reaches_every_active_resident(
     assert set(sent) == {"owner12@example.org", "booker@example.org"}
     email = sent["booker@example.org"]
     assert email.subject == "הודעה מהוועד של Test building"
-    assert TEXT in email.text
+    # Only a notice and a link: the admin's text stays in the app (design review DR-3).
+    assert TEXT not in email.text and TEXT not in email.html
+    assert "/notifications" in email.text
     # The log says a message went out, not what it said.
     [entry] = db.scalars(sa.select(AuditLog).where(AuditLog.action == "message.send")).all()
     assert entry.change == {"to": "all", "count": 3}

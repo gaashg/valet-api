@@ -27,6 +27,7 @@ select vault.create_secret('<INTERNAL_ROUTE_SECRET>', 'internal_route_secret');
 
 -- Every 5 minutes. Bookings start and end on 10-minute marks, so this is exact enough.
 -- Running it twice never sends twice: every notification has a unique key.
+-- Running this file again replaces the job: cron.schedule updates a job with the same name.
 select cron.schedule(
   'shchenia-tick',
   '*/5 * * * *',
@@ -43,6 +44,10 @@ select cron.schedule(
     -- A cold start of the Python server can take a few seconds.
     timeout_milliseconds := 15000
   );
+  -- pg_cron never cleans its own run history: one row per run, about 105,000 a year
+  -- (design review DR-14). Keep 7 days. This runs as the job's owner, so it needs no
+  -- grant in the cron schema, and it removes about one row per run.
+  delete from cron.job_run_details where end_time < now() - interval '7 days';
   $$
 );
 

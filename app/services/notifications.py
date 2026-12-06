@@ -213,8 +213,8 @@ def _zone(db: Session, building_id: uuid.UUID | None) -> ZoneInfo:
     return ZoneInfo(building.timezone if building and building.timezone else DEFAULT_TIMEZONE)
 
 
-def message_of(db: Session, row: Notification, now: datetime) -> Message:
-    return render(row.kind, row.content, _zone(db, row.building_id), now)
+def message_of(db: Session, row: Notification, now: datetime, *, in_app: bool = False) -> Message:
+    return render(row.kind, row.content, _zone(db, row.building_id), now, in_app=in_app)
 
 
 def connected(profile: Profile, channels: channel_config.Channels) -> list[NotificationChannel]:
@@ -527,7 +527,7 @@ def _readable(db: Session, row: Notification, now: datetime) -> Message:
     """One row that doesn't render (an older content after a template change) shouldn't
     hide the rest of the list (CR-6)."""
     try:
-        return message_of(db, row, now)
+        return message_of(db, row, now, in_app=True)
     except Exception as error:
         log.error("rendering a notification failed (%s)", type(error).__name__)
         return unreadable()
