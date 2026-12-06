@@ -35,8 +35,9 @@ class BuildingSettings(BaseModel):
     max_booking_minutes: int = Field(default=12 * 60, ge=10, le=7 * 24 * 60, multiple_of=10)
     max_days_ahead: int = Field(default=14, ge=1, le=90)
     max_future_bookings: int = Field(default=4, ge=1, le=50)
-    reminder_minutes_before_end: int = Field(default=15, ge=0, le=120)
-    overstay_grace_minutes: int = Field(default=10, ge=0, le=120)
+    # In steps of 5 minutes, so the 5-minute tick can keep them (design review DR-18).
+    reminder_minutes_before_end: int = Field(default=15, ge=0, le=120, multiple_of=5)
+    overstay_grace_minutes: int = Field(default=10, ge=0, le=120, multiple_of=5)
     # Default window for receiving parking requests, copied to each new resident's profile.
     request_hours_start: str = Field(default="07:00", pattern=HOUR_MINUTE)
     request_hours_end: str = Field(default="22:00", pattern=HOUR_MINUTE)
@@ -48,11 +49,12 @@ class BuildingSettings(BaseModel):
     # The address the guest page's Waze and Google Maps buttons navigate to. Empty: no
     # buttons.
     guest_address: str = Field(default="", max_length=300)
-    retention_bookings_days: int = Field(default=90, ge=1, le=3650)
-    retention_requests_days: int = Field(default=30, ge=1, le=3650)
-    retention_notifications_days: int = Field(default=14, ge=1, le=3650)
-    retention_guest_passes_days: int = Field(default=7, ge=1, le=3650)
-    retention_audit_log_months: int = Field(default=12, ge=1, le=120)
+    # Retention: a floor so a building can't erase what a dispute needs, and a ceiling so
+    # nothing is kept for years (design review DR-4).
+    retention_bookings_days: int = Field(default=90, ge=30, le=180)
+    retention_requests_days: int = Field(default=30, ge=7, le=90)
+    retention_notifications_days: int = Field(default=14, ge=7, le=30)
+    retention_guest_passes_days: int = Field(default=7, ge=1, le=30)
 
     @model_validator(mode="after")
     def _request_hours_in_order(self) -> "BuildingSettings":
@@ -61,15 +63,23 @@ class BuildingSettings(BaseModel):
         return self
 
 
+class SystemOnlySettings(BaseModel):
+    """Values only the system admin sets, in ``system_settings``. A building has no say."""
+
+    # The audit log is how a building's admins are held to account, so they can't shorten
+    # it (design review DR-4).
+    retention_audit_log_months: int = Field(default=12, ge=12, le=24)
+
+
 # Retention times the system admin may set for every building (design 7.1). The keys are
 # the same in ``system_settings``.
-RETENTION_KEYS = (
+BUILDING_RETENTION_KEYS = (
     "retention_bookings_days",
     "retention_requests_days",
     "retention_notifications_days",
     "retention_guest_passes_days",
-    "retention_audit_log_months",
 )
+RETENTION_KEYS = (*BUILDING_RETENTION_KEYS, "retention_audit_log_months")
 NOT_SET = -1
 
 

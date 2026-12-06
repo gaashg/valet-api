@@ -154,6 +154,8 @@ def test_turning_a_spot_on_continues_its_rules(
     assert response.status_code == 200, response.text
     clock.now += timedelta(days=2)
     tick(client)  # the tick doesn't expand an inactive spot's rules
+    # The daily job deleted the windows that ended over a day ago (DR-2).
+    before = [w for w in before if w[1] > clock.now - timedelta(days=1)]
     assert windows(db, spot7) == before
 
     response = client.patch(url, json={"is_active": True}, headers=admin_headers(people))

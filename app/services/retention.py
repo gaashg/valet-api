@@ -14,7 +14,10 @@ Once a day, in the first tick after 02:00 in Israel:
 - Each building's old rows go, by its effective retention values (the system admin's
   global value, then the building's, then the default): bookings that ended or were
   cancelled, closed building requests, notifications, guest links after they expire or
-  are revoked, and the audit log.
+  are revoked. The audit log goes by the system admin's value alone (design review DR-4).
+- Fixed times, in every building (design review DR-2): availability windows a day after
+  they end, recurring rules a day after their last date, and invites 30 days after they
+  were used or expired.
 - A resident who left more than 30 days ago is removed from the building. Someone left
   with no building at all is deleted: their Supabase Auth user, then their profile. The
   database removes their notifications with it and unlinks their old bookings.
@@ -25,6 +28,8 @@ Every tick also records that it ran, for the system admin's screen.
 
 Rows that belong to no building (notifications about the account, entries of the setup
 commands) use the global value, or the default.
+
+``RETENTION`` lists every table with its rule; a test fails when a new table isn't in it.
 """
 
 import calendar
@@ -41,11 +46,14 @@ from sqlalchemy.orm import Session
 from app.auth.gotrue import AuthServiceError, AuthServiceUnavailable, GoTrueClient
 from app.models import (
     AuditLog,
+    Availability,
+    AvailabilityRule,
     Booking,
     Building,
     BuildingRequest,
     BuildingSettings,
     GuestPass,
+    Invite,
     Notification,
     Profile,
     Role,
@@ -53,7 +61,7 @@ from app.models import (
 )
 from app.models.enums import BookingStatus, MemberStatus, RequestStatus
 from app.services import attempts
-from app.services.settings import effective_settings, global_values
+from app.services.settings import audit_log_months, effective_settings, global_values
 from app.timeslots import DEFAULT_TIMEZONE, local_today
 
 log = logging.getLogger(__name__)
@@ -65,6 +73,28 @@ DAILY_AFTER_HOUR = 2  # local time: a quiet hour, after the day's bookings ended
 DAILY_RETRY = timedelta(hours=1)  # after the daily jobs failed
 DEPARTED_DAYS = 30  # design 6.6 item 4
 ORPHAN_DAYS = 30  # design 6.6 item 4: accounts with no role (CR-13)
+WINDOW_DAYS = 1  # availability windows and rules, after they end (DR-2)
+INVITE_DAYS = 30  # invites, after they were used or expired (DR-2)
+
+# Every table, and how long its rows stay (design 6.6). A table missing here fails
+# tests/db/test_retention.py, so a new table needs a rule, or a reason it has none.
+RETENTION: dict[str, str] = {
+    "bookings": "the building's retention_bookings_days after it ends or is cancelled",
+    "building_requests": "the building's retention_requests_days after it closes",
+    "notifications": "the building's retention_notifications_days; deleted with the account",
+    "guest_passes": "the building's retention_guest_passes_days after it expires or is revoked",
+    "audit_log": "the system admin's retention_audit_log_months (12 to 24)",
+    "availability": f"{WINDOW_DAYS} day after the window ends",
+    "availability_rules": f"{WINDOW_DAYS} day after valid_until; while live if it has none",
+    "invites": f"{INVITE_DAYS} days after it was used or expired",
+    "rate_hits": "until its window ends (services/attempts.py)",
+    "roles": f"{DEPARTED_DAYS} days after the resident left; deleted with the account",
+    "profiles": f"while the account lives; {ORPHAN_DAYS} days after its last role ends",
+    "buildings": "exempt: while the building exists (no personal data)",
+    "spots": "exempt: while the building exists; residents leave it with their role",
+    "parking_maps": "exempt: while the building exists (no personal data)",
+    "system_settings": "exempt: configuration (no personal data)",
+}
 
 ZONE = ZoneInfo(DEFAULT_TIMEZONE)
 
@@ -130,6 +160,7 @@ def _purge(
     db: Session,
     building_id: uuid.UUID | None,
     settings: BuildingSettings,
+    audit_months: int,
     now: datetime,
     *,
     with_building: bool,
@@ -172,7 +203,28 @@ def _purge(
     deleted += db.execute(
         sa.delete(AuditLog).where(
             mine(AuditLog.building_id),
-            AuditLog.created_at < months_before(now, settings.retention_audit_log_months),
+            AuditLog.created_at < months_before(now, audit_months),
+        )
+    ).rowcount
+    db.commit()
+    return deleted
+
+
+def _purge_fixed(db: Session, now: datetime) -> int:
+    """What has a fixed retention time, in every building (DR-2). No row points at a
+    window, and a window's ``rule_id`` is set to null when its rule goes."""
+    deleted = db.execute(
+        sa.delete(Availability).where(
+            sa.func.upper(Availability.period) < now - timedelta(days=WINDOW_DAYS)
+        )
+    ).rowcount
+    last_day = local_today(now, ZONE) - timedelta(days=WINDOW_DAYS)
+    deleted += db.execute(
+        sa.delete(AvailabilityRule).where(AvailabilityRule.valid_until < last_day)
+    ).rowcount
+    deleted += db.execute(
+        sa.delete(Invite).where(
+            sa.func.coalesce(Invite.used_at, Invite.expires_at) < now - timedelta(days=INVITE_DAYS)
         )
     ).rowcount
     db.commit()
@@ -182,12 +234,13 @@ def _purge(
 def purge(db: Session, now: datetime) -> int:
     """Delete what is past its retention time, in every building. Returns the row count."""
     deleted = 0
+    audit_months = audit_log_months(db)
     for building in db.scalars(sa.select(Building).order_by(Building.created_at)):
-        deleted += _purge(
-            db, building.id, effective_settings(db, building), now, with_building=True
-        )
+        settings = effective_settings(db, building)
+        deleted += _purge(db, building.id, settings, audit_months, now, with_building=True)
     defaults = BuildingSettings.model_validate(BuildingSettings().model_dump() | global_values(db))
-    deleted += _purge(db, None, defaults, now, with_building=False)
+    deleted += _purge(db, None, defaults, audit_months, now, with_building=False)
+    deleted += _purge_fixed(db, now)
     deleted += attempts.purge(db, now)
     db.commit()
     return deleted

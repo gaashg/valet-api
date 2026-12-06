@@ -19,7 +19,16 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from app.api.admin_maps import storage_dependency
-from app.models import AuditLog, Building, ParkingMap, Profile, Role, Spot, SystemSetting
+from app.models import (
+    AuditLog,
+    Building,
+    Notification,
+    ParkingMap,
+    Profile,
+    Role,
+    Spot,
+    SystemSetting,
+)
 from app.models.enums import MemberRole, MemberStatus
 from app.services.spots import assign, residents_of
 from app.storage import MAX_IMAGE_BYTES
@@ -256,6 +265,18 @@ def test_settings_change_and_bounds(
         {"request_hours_start": "23:00", "request_hours_end": "07:00"},
         {"request_hours_start": "7am"},
         {"max_days_ahead": None},
+        # DR-4: no building keeps less than a dispute needs, or more than it needs.
+        {"retention_bookings_days": 29},
+        {"retention_bookings_days": 181},
+        {"retention_requests_days": 6},
+        {"retention_requests_days": 91},
+        {"retention_notifications_days": 6},
+        {"retention_notifications_days": 31},
+        {"retention_guest_passes_days": 0},
+        {"retention_guest_passes_days": 31},
+        # DR-18: steps of 5 minutes, which the tick can keep.
+        {"reminder_minutes_before_end": 7},
+        {"overstay_grace_minutes": 12},
     ):
         response = client.patch("/api/admin/settings", json=bad, headers=as_admin)
         assert response.status_code == 422, bad
@@ -283,6 +304,44 @@ def test_a_global_value_locks_the_setting(
         "/api/admin/settings", json={"retention_requests_days": 60}, headers=as_admin
     )
     assert response.status_code == 200
+
+
+def test_the_audit_log_retention_is_not_the_buildings(
+    client: TestClient, db: Session, building: Building, as_admin: dict[str, str]
+) -> None:
+    response = client.patch(
+        "/api/admin/settings", json={"retention_audit_log_months": 1}, headers=as_admin
+    )
+    assert response.status_code == 200
+    assert "retention_audit_log_months" not in response.json()["values"]
+    db.refresh(building)
+    assert building.settings == {}
+
+
+def test_a_retention_change_tells_the_system_admins(
+    client: TestClient, db: Session, building: Building, as_admin: dict[str, str]
+) -> None:
+    system_admin = make_profile(db, "system@example.org")
+    system_admin.is_system_admin = True
+    db.commit()
+    response = client.patch(
+        "/api/admin/settings",
+        json={"retention_bookings_days": 30, "max_days_ahead": 7},
+        headers=as_admin,
+    )
+    assert response.status_code == 200
+    [notice] = db.scalars(sa.select(Notification)).all()
+    assert (notice.recipient_id, notice.kind) == (system_admin.user_id, "retention_changed")
+    assert notice.content == {
+        "building": "Test building",
+        "retention": {"retention_bookings_days": 30},
+    }
+    body = client.get("/api/notifications", headers=bearer(system_admin.user_id)).json()
+    assert body["items"][0]["body"] == "Test building: הזמנות 30 ימים"
+
+    # Other settings don't.
+    client.patch("/api/admin/settings", json={"max_days_ahead": 9}, headers=as_admin)
+    assert db.scalar(sa.select(sa.func.count()).select_from(Notification)) == 1
 
 
 # --- the building code, appointing an admin, the dashboard -----------------------------

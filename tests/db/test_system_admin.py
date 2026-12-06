@@ -71,6 +71,7 @@ def test_global_retention_values(
     body = client.get("/api/system/settings", headers=as_system).json()
     assert set(body["values"].values()) == {-1}
     assert body["building_defaults"]["retention_bookings_days"] == 90
+    assert body["building_defaults"]["retention_audit_log_months"] == 12
 
     response = client.put(
         "/api/system/settings",
@@ -90,7 +91,10 @@ def test_global_retention_values(
     for bad in (
         {"retention_bookings_days": 0},
         {"retention_bookings_days": -2},
-        {"retention_audit_log_months": 121},
+        {"retention_bookings_days": 29},  # the floors and ceilings of DR-4
+        {"retention_bookings_days": 181},
+        {"retention_audit_log_months": 11},
+        {"retention_audit_log_months": 25},
     ):
         response = client.put("/api/system/settings", json=bad, headers=as_system)
         assert response.status_code == 422, bad

@@ -13,7 +13,7 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from app.models import Building, BuildingSettings, Profile, Spot
+from app.models import Building, BuildingSettings, Profile, Spot, SystemOnlySettings
 from app.security.field_crypto import FieldCipher
 from tests.db.conftest import make_profile
 
@@ -90,7 +90,9 @@ def test_building_settings_defaults_follow_design(db: Session, building: Buildin
     assert settings.overstay_grace_minutes == 10
     assert (settings.request_hours_start, settings.request_hours_end) == ("07:00", "22:00")
     assert settings.retention_bookings_days == 90
-    assert settings.retention_audit_log_months == 12
+    # Only the system admin sets the audit log's retention (DR-4).
+    assert "retention_audit_log_months" not in settings.model_dump()
+    assert SystemOnlySettings().retention_audit_log_months == 12
 
 
 def test_building_settings_store_only_overrides(db: Session, building: Building) -> None:

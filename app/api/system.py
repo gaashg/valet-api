@@ -30,6 +30,7 @@ from app.models import (
     Profile,
     Role,
     Spot,
+    SystemOnlySettings,
 )
 from app.models.enums import MemberRole, MemberStatus
 from app.services import mail_budget, members, retention
@@ -42,10 +43,10 @@ router = APIRouter(prefix="/system", tags=["system"])
 
 SYSTEM_ERRORS = error_responses(401, 403)
 
-_FIELDS = BuildingSettings.model_fields
+_FIELDS = BuildingSettings.model_fields | SystemOnlySettings.model_fields
 
 # Each retention value: -1 (not set, every building uses its own) or within the bounds of
-# the building setting.
+# the building setting. The audit log's has no building value: -1 means the default.
 SystemSettingsOut = create_model(  # type: ignore[call-overload]
     "SystemSettingsOut", **{key: (int, ...) for key in RETENTION_KEYS}
 )
@@ -65,10 +66,10 @@ class SystemSettingsView(BaseModel):
 
 
 def _settings_view(db: DbSession) -> SystemSettingsView:
-    defaults = BuildingSettings()
+    defaults = BuildingSettings().model_dump() | SystemOnlySettings().model_dump()
     return SystemSettingsView(
         values=SystemSettingsOut(**system_values(db)),
-        building_defaults=SystemSettingsOut(**{k: getattr(defaults, k) for k in RETENTION_KEYS}),
+        building_defaults=SystemSettingsOut(**{k: defaults[k] for k in RETENTION_KEYS}),
     )
 
 

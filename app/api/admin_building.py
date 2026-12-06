@@ -23,9 +23,9 @@ from app.auth.access import BuildingAdmin, DbSession
 from app.errors import ApiError, error_responses
 from app.models import Booking, BuildingRequest, BuildingSettings, Role, Spot
 from app.models.enums import BLOCKING_BOOKING_STATUSES, BookingStatus, MemberStatus, RequestStatus
-from app.services import audit
+from app.services import audit, notifications
 from app.services.members import new_join_code
-from app.services.settings import effective_settings, global_values, update_building_settings
+from app.services.settings import effective_settings, locked_fields, update_building_settings
 from app.timeslots import Now
 
 router = APIRouter(prefix="/admin", tags=["admin"])
@@ -143,7 +143,7 @@ def _settings_out(admin: BuildingAdmin, db: DbSession) -> AdminSettingsOut:
     return AdminSettingsOut(
         values=effective_settings(db, admin.building),
         defaults=BuildingSettings(),
-        locked=sorted(global_values(db)),
+        locked=locked_fields(db),
     )
 
 
@@ -159,10 +159,12 @@ def patch_settings(
     body: SettingsPatch,  # type: ignore[valid-type]
     admin: BuildingAdmin,
     db: DbSession,
+    now: Now,
 ) -> AdminSettingsOut:
     changes = body.model_dump(exclude_unset=True)
     if any(value is None for value in changes.values()):
         raise ApiError(422, "VALIDATION_ERROR")
-    update_building_settings(db, admin.building, admin.user_id, changes)
+    update_building_settings(db, admin.building, admin.user_id, changes, now)
     db.commit()
+    notifications.send_pending(db, now)
     return _settings_out(admin, db)

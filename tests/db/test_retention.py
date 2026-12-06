@@ -14,7 +14,7 @@ residents who left (design 6.6 items 2 and 4, 7.1, 10.3).
 """
 
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 
 import pytest
 import sqlalchemy as sa
@@ -24,18 +24,22 @@ from sqlalchemy.dialects.postgresql import Range
 from sqlalchemy.orm import Session
 
 from app.api import internal
+from app.db.base import Base
 from app.models import (
     AuditLog,
+    Availability,
+    AvailabilityRule,
     Booking,
     Building,
+    Invite,
     Notification,
     Profile,
     Role,
     Spot,
     SystemSetting,
 )
-from app.models.enums import BookingStatus, MemberRole, MemberStatus
-from app.services import members, retention
+from app.models.enums import BookingStatus, InviteKind, MemberRole, MemberStatus
+from app.services import availability, members, retention
 from app.services.members import MemberAction
 from tests.db.conftest import Clock, make_member, make_profile
 from tests.db.notify_helpers import at, tick
@@ -239,15 +243,16 @@ def test_each_building_keeps_rows_by_its_own_values(db: Session, resident: Profi
 
 def test_the_system_admins_value_wins_over_the_buildings(db: Session, resident: Profile) -> None:
     long = make_building(db, "Long", retention_notifications_days=30)
-    db.add(SystemSetting(key="retention_notifications_days", value=60))
+    db.add(SystemSetting(key="retention_notifications_days", value=20))
     db.commit()
-    kept = [note(db, resident, long, days_ago=45), note(db, resident, None, days_ago=45)]
-    gone = [note(db, resident, long, days_ago=61), note(db, resident, None, days_ago=61)]
+    kept = [note(db, resident, long, days_ago=19), note(db, resident, None, days_ago=19)]
+    gone = [note(db, resident, long, days_ago=21), note(db, resident, None, days_ago=21)]
     retention.purge(db, NOW)
     assert remaining(db, Notification, kept + gone) == set(kept)
 
 
 def test_rows_without_a_building_use_the_defaults(db: Session, resident: Profile) -> None:
+    # A building's own audit value, from before DR-4, is ignored.
     make_building(db, "Long", retention_notifications_days=30, retention_audit_log_months=24)
     notes_kept = [note(db, resident, None, days_ago=13)]
     notes_gone = [note(db, resident, None, days_ago=20)]  # 14 days, not the building's 30
@@ -271,6 +276,112 @@ def test_only_finished_bookings_past_their_time_go(
     ]
     retention.purge(db, NOW)
     assert remaining(db, Booking, kept + gone) == set(kept)
+
+
+def test_the_audit_log_follows_the_system_admins_value(db: Session, building: Building) -> None:
+    db.add(SystemSetting(key="retention_audit_log_months", value=24))
+    db.commit()
+    kept = [audit(db, building, datetime(2025, 1, 1, tzinfo=NOW.tzinfo))]  # 23 months
+    gone = [audit(db, building, datetime(2024, 11, 1, tzinfo=NOW.tzinfo))]  # 25 months
+    retention.purge(db, NOW)
+    assert remaining(db, AuditLog, kept + gone) == set(kept)
+
+
+# --- fixed times: windows, rules and invites (DR-2) -----------------------------------
+
+
+def window(db: Session, spot: Spot, ended_hours_ago: float, rule: AvailabilityRule | None = None):
+    end = NOW - timedelta(hours=ended_hours_ago)
+    row = Availability(
+        building_id=spot.building_id,
+        spot_id=spot.id,
+        period=Range(end - timedelta(hours=3), end, bounds="[)"),
+        rule_id=rule.id if rule else None,
+        created_by=str(uuid.uuid4()),
+    )
+    db.add(row)
+    db.commit()
+    return row.id
+
+
+def rule(db: Session, spot: Spot, valid_until_days_ago: int | None) -> AvailabilityRule:
+    today = NOW.astimezone(retention.ZONE).date()
+    row = AvailabilityRule(
+        building_id=spot.building_id,
+        spot_id=spot.id,
+        created_by=str(uuid.uuid4()),
+        weekdays=[1, 2, 3, 4, 5, 6, 7],
+        start_time=time(8),
+        end_time=time(12),
+        valid_from=today - timedelta(days=60),
+        valid_until=None
+        if valid_until_days_ago is None
+        else today - timedelta(days=valid_until_days_ago),
+        expanded_until=today + timedelta(days=13),
+    )
+    db.add(row)
+    db.commit()
+    return row
+
+
+def invite(db: Session, building: Building, *, used_days_ago=None, expired_days_ago=1.0):
+    row = Invite(
+        building_id=building.id,
+        kind=InviteKind.ADD,
+        token_hash=uuid.uuid4().bytes,
+        expires_at=NOW - timedelta(days=expired_days_ago),
+        used_at=None if used_days_ago is None else NOW - timedelta(days=used_days_ago),
+    )
+    db.add(row)
+    db.commit()
+    return row.id
+
+
+def test_windows_go_a_day_after_they_end(db: Session, spots: list[Spot]) -> None:
+    kept = [window(db, spots[0], ended_hours_ago=23), window(db, spots[1], ended_hours_ago=-5)]
+    gone = [window(db, spots[0], ended_hours_ago=25), window(db, spots[2], ended_hours_ago=400)]
+    retention.purge(db, NOW)
+    assert remaining(db, Availability, kept + gone) == set(kept)
+
+
+def test_rules_go_a_day_after_their_last_date(db: Session, spots: list[Spot]) -> None:
+    live = rule(db, spots[0], valid_until_days_ago=None)  # no end: stays while it lives
+    last_day_yesterday = rule(db, spots[1], valid_until_days_ago=1)
+    ended = rule(db, spots[2], valid_until_days_ago=2)
+    its_window = window(db, spots[2], ended_hours_ago=-1, rule=ended)  # still running
+    retention.purge(db, NOW)
+    kept = {live.id, last_day_yesterday.id}
+    assert remaining(db, AvailabilityRule, [*kept, ended.id]) == kept
+    # The window outlives its rule; only the link goes.
+    assert db.get(Availability, its_window).rule_id is None
+
+
+def test_purged_windows_of_a_live_rule_come_not_back(db: Session, spots: list[Spot]) -> None:
+    live = rule(db, spots[0], valid_until_days_ago=None)
+    window(db, spots[0], ended_hours_ago=50, rule=live)
+    retention.purge(db, NOW)
+    availability.expand_due_rules(db, NOW)
+    ends = db.scalars(sa.select(sa.func.upper(Availability.period))).all()
+    assert all(end > NOW - timedelta(days=1) for end in ends)
+
+
+def test_invites_go_30_days_after_use_or_expiry(db: Session, building: Building) -> None:
+    kept = [
+        invite(db, building, expired_days_ago=29),
+        invite(db, building, used_days_ago=29, expired_days_ago=40),  # used counts, not expiry
+        invite(db, building, expired_days_ago=-3),  # still open
+    ]
+    gone = [
+        invite(db, building, expired_days_ago=31),
+        invite(db, building, used_days_ago=31, expired_days_ago=-1),
+    ]
+    retention.purge(db, NOW)
+    assert remaining(db, Invite, kept + gone) == set(kept)
+
+
+def test_every_table_has_a_retention_rule() -> None:
+    """A new table needs a line in ``retention.RETENTION``: a rule, or why it has none."""
+    assert set(retention.RETENTION) == set(Base.metadata.tables)
 
 
 def test_months_before_keeps_the_day_when_it_can() -> None:

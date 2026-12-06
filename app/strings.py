@@ -292,6 +292,18 @@ NOTIFICATIONS: dict[str, dict[str, str]] = {
         "title": "משימה מתוזמנת נכשלה",
         "body": "נכשלו: {jobs}. הפרטים ביומן של Vercel.",
     },
+    # To the system admin when a building changes how long it keeps data (DR-4).
+    "retention_changed": {
+        "title": "שינוי בזמני השמירה",
+        "body": "{building}: {retention}",
+    },
+}
+# How "retention_changed" names each setting; {n} is the new value.
+RETENTION_FIELDS = {
+    "retention_bookings_days": "הזמנות {n} ימים",
+    "retention_requests_days": "בקשות {n} ימים",
+    "retention_notifications_days": "התראות {n} ימים",
+    "retention_guest_passes_days": "קישורי אורח {n} ימים",
 }
 # The notification center's text for kinds where it may say more than the lock screen:
 # a first name. Push and Telegram always use NOTIFICATIONS (design 6.2, DR-13).

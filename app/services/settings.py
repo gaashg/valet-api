@@ -11,9 +11,13 @@
 
 A global value set by the system admin wins over the building's value, and the building
 admin sees that field locked. ``-1`` in ``system_settings`` means "not set".
+
+The audit log's retention is the system admin's alone (design review DR-4): it is not a
+building setting, and without a global value it is the default.
 """
 
 import uuid
+from datetime import datetime
 from typing import Any
 
 import sqlalchemy as sa
@@ -21,10 +25,20 @@ from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from app.errors import ApiError
-from app.models import NOT_SET, RETENTION_KEYS, Building, BuildingSettings, SystemSetting
-from app.services import audit
+from app.models import (
+    BUILDING_RETENTION_KEYS,
+    NOT_SET,
+    RETENTION_KEYS,
+    Building,
+    BuildingSettings,
+    Profile,
+    SystemOnlySettings,
+    SystemSetting,
+)
+from app.services import audit, notifications
 
 _DEFAULTS = BuildingSettings()
+_SYSTEM_DEFAULTS = SystemOnlySettings()
 
 
 def global_values(db: Session) -> dict[str, int]:
@@ -40,11 +54,27 @@ def effective_settings(db: Session, building: Building) -> BuildingSettings:
     return BuildingSettings.model_validate(values)
 
 
+def locked_fields(db: Session) -> list[str]:
+    """The building settings the system admin set for every building."""
+    return sorted(set(global_values(db)) & set(BUILDING_RETENTION_KEYS))
+
+
+def audit_log_months(db: Session) -> int:
+    """How long the audit log is kept, in every building."""
+    key = "retention_audit_log_months"
+    return global_values(db).get(key, getattr(_SYSTEM_DEFAULTS, key))
+
+
 def update_building_settings(
-    db: Session, building: Building, admin_id: uuid.UUID, changes: dict[str, Any]
+    db: Session,
+    building: Building,
+    admin_id: uuid.UUID,
+    changes: dict[str, Any],
+    now: datetime,
 ) -> None:
-    """Apply an admin's changes. A field the system admin set globally can't be changed."""
-    locked = set(global_values(db))
+    """Apply an admin's changes. A field the system admin set globally can't be changed.
+    A change to a retention time is sent to the system admins (design review DR-4)."""
+    locked = set(locked_fields(db))
     if locked & set(changes):
         raise ApiError(409, "SETTING_LOCKED")
     merged = building.building_settings().model_dump() | changes
@@ -71,6 +101,13 @@ def update_building_settings(
             actor_id=admin_id,
             change={"fields": changed},
         )
+    retention = {k: getattr(validated, k) for k in changed if k in BUILDING_RETENTION_KEYS}
+    if retention:
+        content = {"building": building.name, "retention": retention}
+        for system_admin in db.scalars(sa.select(Profile.user_id).where(Profile.is_system_admin)):
+            notifications.notify(
+                db, system_admin, "retention_changed", content, building_id=None, now=now
+            )
 
 
 def system_values(db: Session) -> dict[str, int]:

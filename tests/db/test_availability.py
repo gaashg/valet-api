@@ -573,7 +573,9 @@ def test_tick_expands_one_day_at_a_time_and_is_idempotent(
     assert client.post("/api/internal/tick", headers=SECRET).json()["rules_expanded"] == 1
     assert client.post("/api/internal/tick", headers=SECRET).json()["rules_expanded"] == 0
     found = windows(db, spots[0])
-    assert len(found) == 17
+    # Day 11 to day 26. The daily job deleted day 10's window: it ended over a day ago (DR-2).
+    assert len(found) == 16
+    assert found[0] == Interval(at(6, day=11), at(15, day=11))
     assert found[-1] == Interval(at(6, day=26), at(15, day=26))
 
 

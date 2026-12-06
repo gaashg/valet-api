@@ -30,6 +30,7 @@ from app.strings import (
     NOTIFICATIONS_IN_APP,
     ONE_SPOT,
     PROGRESS,
+    RETENTION_FIELDS,
     SPOTS,
     WEEKDAYS,
 )
@@ -96,6 +97,7 @@ KINDS: dict[str, Kind] = {
     "member_left": Kind(url="/", email_fallback="member_left"),
     "building_message": Kind(url="/notifications", email_fallback="building_message"),
     "tick_failed": Kind(url="/system", urgent=True),
+    "retention_changed": Kind(url="/system"),
 }
 
 # Content keys that hold a moment, shown as a time ("18:30").
@@ -181,6 +183,12 @@ def render(
         values["reason"] = CANCEL_REASONS.get(content["reason"], "")
     if "count" in content:
         _counts(content, values)
+    if "retention" in content:
+        values["retention"] = ", ".join(
+            RETENTION_FIELDS[key].format(n=value)
+            for key, value in content["retention"].items()
+            if key in RETENTION_FIELDS
+        )
     template = (in_app and NOTIFICATIONS_IN_APP.get(kind)) or NOTIFICATIONS[kind]
     spec = KINDS[kind]
     actions = []
