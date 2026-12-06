@@ -41,7 +41,7 @@ from app.errors import ApiError, error_responses
 from app.models import Profile
 from app.ratelimit import client_address
 from app.security.runtime import get_email_hasher
-from app.services import attempts, auth_hold
+from app.services import attempts, auth_hold, security_events
 from app.services.accounts import MAX_EMAIL_LENGTH, alias_of, clean_email, find_profile
 from app.strings import APP_NAME
 from app.timefloor import start_floor
@@ -429,11 +429,14 @@ def change_password(
     except AuthServiceUnavailable:
         raise _unavailable() from None
     profile.password_reset_until = None
+    security_events.record(db, security_events.PASSWORD_CHANGED, now, user_id=profile.user_id)
     db.commit()
 
 
 @router.post("/logout", status_code=204, responses=error_responses(401, 429, 503))
-def logout(body: LogoutIn, principal: CurrentPrincipal, db: DbSession, gotrue: GoTrue) -> None:
+def logout(
+    body: LogoutIn, principal: CurrentPrincipal, db: DbSession, gotrue: GoTrue, now: Now
+) -> None:
     """End this session ("local"), or every session of the account ("global").
 
     A session that is already gone is a successful logout. A global logout that
@@ -457,11 +460,14 @@ def logout(body: LogoutIn, principal: CurrentPrincipal, db: DbSession, gotrue: G
         # The real clock, not Now: it is compared with the tokens' "iat".
         profile.sessions_ended_at = utc_now()
         profile.push_subscriptions = None
+        security_events.record(db, security_events.SESSIONS_ENDED, now, user_id=profile.user_id)
         db.commit()
 
 
 @router.post("/mfa/enroll", response_model=MfaEnrollOut, responses=error_responses(401, 503))
-def mfa_enroll(principal: CurrentPrincipal, gotrue: GoTrue) -> MfaEnrollOut:
+def mfa_enroll(
+    principal: CurrentPrincipal, db: DbSession, gotrue: GoTrue, now: Now
+) -> MfaEnrollOut:
     """Start two-factor setup. Finish with /api/auth/mfa/verify and the first code."""
     try:
         enrollment = gotrue.enroll_totp(principal.access_token, APP_NAME)
@@ -472,6 +478,8 @@ def mfa_enroll(principal: CurrentPrincipal, gotrue: GoTrue) -> MfaEnrollOut:
         raise ApiError(403, "MFA_REQUIRED") from None
     except AuthServiceUnavailable:
         raise _unavailable() from None
+    security_events.record(db, security_events.MFA_ENROLLED, now, user_id=principal.user_id)
+    db.commit()
     return MfaEnrollOut(
         factor_id=enrollment.factor_id,
         qr_code=enrollment.qr_code,

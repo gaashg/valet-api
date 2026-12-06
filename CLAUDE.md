@@ -33,8 +33,9 @@ app/
   main.py          FastAPI app; every route is under /api
   config.py        settings from env (.env locally); secrets have no defaults
   cli.py           setup commands (create-building, add-spots, grant-system-admin,
-                   gen-vapid-keys, telegram-set-webhook, ...) and key rotation
-                   (reencrypt-fields, rehash-emails)
+                   gen-vapid-keys, telegram-set-webhook, ...), key rotation
+                   (reencrypt-fields, rehash-emails) and the kill switch
+                   (end-all-sessions, ../docs/incident-procedure.md)
   strings.py       every Hebrew UI string: errors, emails, notifications, bot replies
   text.py          cut_text: shortens text without splitting a letter from its marks,
                    an emoji sequence or a flag
@@ -45,7 +46,8 @@ app/
   timefloor.py     login and the auth email routes answer no sooner than a floor, so
                    their speed doesn't tell whether an account exists
   api/             routers, one file per area; internal.py is for other services only
-                   (the auth email hook, the tick, keepalive, the Telegram webhook)
+                   (the auth email hook, the tick, keepalive, the Telegram webhook);
+                   watch.py writes a security event for each refused or wrong request
   auth/            token check (tokens), the permission layer (access), the Supabase
                    Auth client (gotrue), webhook signatures (webhooks)
   services/        business logic the routers call (accounts, members, spots, maps,
@@ -62,14 +64,17 @@ app/
                    departure: a resident leaves (tenant change); deactivation: a
                    spot turned off or on; building_messages: the admin's messages;
                    retention: the daily deletions, departed residents and accounts
-                   with no building; mail_budget: the day's email cap)
+                   with no building; mail_budget: the day's email cap;
+                   security_events: what is written, the tick's alerts to the system
+                   admin, and tick failures)
   notify/          channel senders: Web Push by hand (RFC 8291/8292), the Telegram
                    bot, get_channels(); messages.py renders a notification's text
   timeslots.py     the clock (get_now, which tests replace), 10-minute slots, interval
                    math and local days
   mail/            email templates and the Gmail SMTP sender
   db/              engine and session, Base and naming convention, encrypted column types
-  models/          the 15 tables (design 5.1's 14, plus rate_hits), and enums
+  models/          the 16 tables (design 5.1's 14, plus rate_hits and security_events),
+                   and enums
   security/        field encryption (AES-GCM), keyrings, email hash
 migrations/        Alembic; versions/NNNN_<slug>.py
 ops/               what the admin runs by hand: tick-schedule.sql (pg_cron, once per

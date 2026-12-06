@@ -16,7 +16,7 @@ from datetime import datetime, timedelta
 from typing import Annotated, Literal
 
 import sqlalchemy as sa
-from fastapi import APIRouter, Response
+from fastapi import APIRouter, Query, Response
 from pydantic import BaseModel, Field, create_model
 
 from app import config
@@ -29,6 +29,7 @@ from app.models import (
     Notification,
     Profile,
     Role,
+    SecurityEvent,
     Spot,
     SystemOnlySettings,
 )
@@ -264,3 +265,36 @@ def usage(_: SystemAdmin, db: DbSession, now: Now) -> UsageOut:
         ),
         notifications_retrying=notifications(recent, outcome("state") == "retry"),
     )
+
+
+class SecurityEventOut(BaseModel):
+    kind: str
+    created_at: datetime
+    building_id: uuid.UUID | None
+    user_id: uuid.UUID | None
+    # Never personal: a route template, an error code; for a failed tick job, the job,
+    # the exception class and the code line (DR-8).
+    detail: dict[str, str | int | None] | None
+
+
+@router.get("/security-events", response_model=list[SecurityEventOut], responses=SYSTEM_ERRORS)
+def security_event_list(
+    _: SystemAdmin,
+    db: DbSession,
+    kind: Annotated[str | None, Query(max_length=32)] = None,
+    limit: Annotated[int, Query(ge=1, le=500)] = 100,
+) -> list[SecurityEventOut]:
+    """The newest security events first, of one kind if given (DR-8)."""
+    query = sa.select(SecurityEvent).order_by(SecurityEvent.id.desc()).limit(limit)
+    if kind is not None:
+        query = query.where(SecurityEvent.kind == kind)
+    return [
+        SecurityEventOut(
+            kind=e.kind,
+            created_at=e.created_at,
+            building_id=e.building_id,
+            user_id=e.user_id,
+            detail=e.detail,
+        )
+        for e in db.scalars(query)
+    ]

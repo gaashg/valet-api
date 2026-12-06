@@ -290,13 +290,25 @@ NOTIFICATIONS: dict[str, dict[str, str]] = {
     # To the system admin (design 13, "operations"); {jobs} are the jobs' code names.
     "tick_failed": {
         "title": "משימה מתוזמנת נכשלה",
-        "body": "נכשלו: {jobs}. הפרטים ביומן של Vercel.",
+        "body": "נכשלו: {jobs}. הפרטים במסך מנהל המערכת.",
+    },
+    # To the system admin when a threshold is crossed (DR-8); {alert} is SECURITY_ALERTS'.
+    "security_alert": {
+        "title": "פעילות חריגה בשכנייה",
+        "body": "{alert} הפרטים במסך מנהל המערכת.",
     },
     # To the system admin when a building changes how long it keeps data (DR-4).
     "retention_changed": {
         "title": "שינוי בזמני השמירה",
         "body": "{building}: {retention}",
     },
+}
+# The security alerts' bodies, for the last hour (DR-8). {n} is a count.
+SECURITY_ALERTS = {
+    "failed_logins": "{n} כניסות שנכשלו בשעה האחרונה.",
+    "mfa_codes": "{n} קודים שגויים של אימות דו-שלבי בחשבון אחד בשעה האחרונה.",
+    "search_limit": "{n} פעמים שמשתמשים הגיעו למגבלת החיפוש בשעה האחרונה.",
+    "guest_links": "{n} ניסיונות עם קישור אורח שגוי בשעה האחרונה.",
 }
 # How "retention_changed" names each setting; {n} is the new value.
 RETENTION_FIELDS = {

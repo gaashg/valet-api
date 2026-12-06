@@ -189,13 +189,16 @@ def notify_admins(db: Session, building_id: uuid.UUID, kind: str, now: datetime)
         notify(db, admin_id, kind, {}, building_id=building_id, now=now)
 
 
-def notify_system_admins(db: Session, kind: str, content: dict[str, Any], now: datetime) -> None:
+def notify_system_admins(
+    db: Session, kind: str, content: dict[str, Any], now: datetime, *, key: str | None = None
+) -> None:
     """At most one of a kind an hour to each system admin, so a job that keeps failing
-    doesn't fill their phone."""
+    doesn't fill their phone. ``key`` splits a kind, as one per security alert (DR-8)."""
     admins = db.scalars(sa.select(Profile.user_id).where(Profile.is_system_admin))
+    name = kind if key is None else f"{kind}:{key}"
     for admin_id in admins:
-        key = f"{kind}:{admin_id}:{now:%Y%m%d%H}"
-        notify(db, admin_id, kind, content, building_id=None, now=now, dedupe_key=key)
+        dedupe = f"{name}:{admin_id}:{now:%Y%m%d%H}"
+        notify(db, admin_id, kind, content, building_id=None, now=now, dedupe_key=dedupe)
 
 
 # --- sending -------------------------------------------------------------------------

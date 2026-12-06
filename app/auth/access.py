@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from typing import Annotated
 
 import sqlalchemy as sa
-from fastapi import Depends, Header
+from fastapi import Depends, Header, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 
@@ -35,7 +35,7 @@ from app.auth.tokens import InvalidToken, KeysUnavailable, Principal, TokenVerif
 from app.auth.tokens import get_token_verifier as get_token_verifier
 from app.db.session import get_session
 from app.errors import ApiError, unauthenticated
-from app.models import Building, Profile, Role
+from app.models import Building, Profile, Role, SystemSetting
 from app.models.enums import MemberRole, MemberStatus
 
 _bearer = HTTPBearer(auto_error=False, description="Supabase access token")
@@ -44,17 +44,20 @@ DbSession = Annotated[Session, Depends(get_session)]
 
 
 def get_principal(
+    request: Request,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
     verifier: Annotated[TokenVerifier, Depends(get_token_verifier)],
 ) -> Principal:
     if credentials is None:
         raise unauthenticated()
     try:
-        return verifier.verify(credentials.credentials)
+        principal = verifier.verify(credentials.credentials)
     except InvalidToken:
         raise unauthenticated() from None
     except KeysUnavailable:
         raise ApiError(503, "SERVICE_UNAVAILABLE") from None
+    request.state.user_id = principal.user_id  # for security events (app/api/watch.py)
+    return principal
 
 
 CurrentPrincipal = Annotated[Principal, Depends(get_principal)]
@@ -70,14 +73,30 @@ class Caller:
         return self.profile.user_id
 
 
+# The kill switch's time in system_settings, in Unix seconds (DR-8, app/cli.py).
+ALL_SESSIONS_ENDED_KEY = "sessions_ended_at"
+_all_ended = (
+    sa.select(SystemSetting.value)
+    .where(SystemSetting.key == ALL_SESSIONS_ENDED_KEY)
+    .scalar_subquery()
+)
+
+
 def get_caller(principal: CurrentPrincipal, db: DbSession) -> Caller:
-    profile = db.get(Profile, principal.user_id)
-    if profile is None:  # the account was deleted, or signup never finished
+    row = db.execute(
+        sa.select(Profile, _all_ended).where(Profile.user_id == principal.user_id)
+    ).first()
+    if row is None:  # the account was deleted, or signup never finished
         raise unauthenticated()
+    profile, all_ended = row
     ended = profile.sessions_ended_at
     if ended is not None and principal.issued_at <= int(ended.timestamp()):
         # Issued before the person logged out of every device (web CR-9). Its session
         # is gone, but the token itself would still check out until it expires.
+        raise unauthenticated()
+    if all_ended is not None and principal.logged_in_at <= all_ended:
+        # A session that began before the kill switch, even if its refresh token
+        # survived: the login time, not the token's (DR-8 item 6).
         raise unauthenticated()
     return Caller(principal, profile)
 
@@ -101,6 +120,7 @@ class Membership:
 
 
 def get_membership(
+    request: Request,
     caller: CurrentCaller,
     db: DbSession,
     x_building_id: Annotated[
@@ -120,6 +140,7 @@ def get_membership(
     if len(rows) > 1:
         raise ApiError(400, "BUILDING_REQUIRED")
     role, building = rows[0]
+    request.state.building_id = building.id  # for security events (app/api/watch.py)
     return Membership(caller, role, building)
 
 

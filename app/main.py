@@ -7,7 +7,7 @@
 #
 # Additional terms under Section 7(b): see the NOTICE file.
 
-from fastapi import APIRouter, FastAPI
+from fastapi import APIRouter, Depends, FastAPI
 
 from app import __license__, __version__
 from app.api import (
@@ -31,11 +31,11 @@ from app.api import (
     search,
     system,
 )
+from app.api.prefix import API_PREFIX
+from app.api.watch import watch
 from app.errors import install_error_handlers
 from app.middleware import SecurityMiddleware
 from app.timefloor import TimeFloorMiddleware
-
-API_PREFIX = "/api"
 
 
 def create_app() -> FastAPI:
@@ -50,7 +50,8 @@ def create_app() -> FastAPI:
     install_error_handlers(app)
     app.add_middleware(TimeFloorMiddleware)
     app.add_middleware(SecurityMiddleware)  # added last: the outer one
-    api = APIRouter(prefix=API_PREFIX)
+    # Every refused or wrong request leaves a security event (DR-8).
+    api = APIRouter(prefix=API_PREFIX, dependencies=[Depends(watch)])
     api.include_router(health.router)
     api.include_router(about.router)
     api.include_router(auth.router)

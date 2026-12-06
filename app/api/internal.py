@@ -43,6 +43,7 @@ from app.services import (
     occupied,
     parking_requests,
     retention,
+    security_events,
 )
 from app.services.availability import expand_due_rules
 from app.services.bookings import start_due_bookings
@@ -177,6 +178,7 @@ TICK_JOBS: list[tuple[str, Job]] = [
     ("reports_expired", lambda db, now, _: occupied.expire_reports(db, now)),
     ("requests_closed", lambda db, now, _: parking_requests.expire_requests(db, now)),
     ("purged", retention.daily),
+    ("security_checked", lambda db, now, _: security_events.check(db, now)),
     ("notifications_sent", lambda db, now, _: notifications.deliver_due(db, now)),
 ]
 
@@ -202,6 +204,7 @@ def tick(
             log.error("tick job %s failed (%s)", name, type(error).__name__)
             result[name] = "failed"
             failed.append(name)
+            _keep_failure(db, name, error, now)
     if not failed:
         retention.heartbeat(db, now, retention.HEALTHY_KEY)
         return result
@@ -213,6 +216,16 @@ def tick(
         db.rollback()
         log.error("telling the system admin failed (%s)", type(error).__name__)
     return result
+
+
+def _keep_failure(db: DbSession, name: str, error: Exception, now: datetime) -> None:
+    """The system screen shows what failed and where; Vercel keeps its logs an hour (DR-8)."""
+    try:
+        security_events.tick_failed(db, name, error, now)
+        db.commit()
+    except Exception as failure:
+        db.rollback()
+        log.error("keeping the failure failed (%s)", type(failure).__name__)
 
 
 @router.get("/keepalive", dependencies=[Depends(require_internal_secret)])

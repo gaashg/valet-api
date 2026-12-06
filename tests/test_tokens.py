@@ -79,3 +79,30 @@ def test_key_fetch_failure_is_not_the_users_fault() -> None:
 
 def test_signing_key_is_es256() -> None:
     assert SIGNING_KEY.curve.name == "secp256r1"
+
+
+# --- the login time, for the kill switch (DR-8) --------------------------------------
+
+
+def test_the_login_time_is_the_earliest_in_amr() -> None:
+    amr = [
+        {"method": "totp", "timestamp": 1_800_000_500},
+        {"method": "password", "timestamp": 1_800_000_000},
+    ]
+    principal = fake_verifier().verify(make_token(USER, amr=amr))
+    assert principal.logged_in_at == 1_800_000_000
+
+
+@pytest.mark.parametrize(
+    "amr",
+    [
+        pytest.param(None, id="none"),
+        pytest.param("password", id="not-a-list"),
+        pytest.param([{"method": "password"}], id="no-time"),
+        pytest.param([{"method": "password", "timestamp": "1800000000"}], id="text"),
+        pytest.param([{"method": "password", "timestamp": True}], id="bool"),
+    ],
+)
+def test_without_a_login_time_it_is_the_tokens(amr: object) -> None:
+    principal = fake_verifier().verify(make_token(USER, amr=amr))
+    assert principal.logged_in_at == principal.issued_at

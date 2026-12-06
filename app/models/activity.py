@@ -7,7 +7,8 @@
 #
 # Additional terms under Section 7(b): see the NOTICE file.
 
-"""Notifications, the audit log and rate-limit hits (design 5.1, 6.2, 10)."""
+"""Notifications, the audit log, rate-limit hits and security events (design 5.1, 6.2,
+10; design review DR-8)."""
 
 import uuid
 from datetime import datetime
@@ -81,3 +82,25 @@ class RateHit(Base):
     bucket: Mapped[str] = mapped_column(sa.String(32))
     key: Mapped[bytes] = mapped_column(sa.LargeBinary)
     at: Mapped[datetime]
+
+
+class SecurityEvent(Base):
+    """A failed login, a refused request, a password change, a tick failure (DR-8).
+
+    ``detail`` is small and never personal: a route template, an error code, an exception
+    class and a code line. No addresses, emails, tokens or messages. ``user_id`` and
+    ``building_id`` have no foreign keys, so an event outlives what it names, like the
+    audit log. ``dedupe_key`` keeps a repeated 403 or 429 to one row per 10 minutes.
+    Kept 90 days (``app/services/retention.py``).
+    """
+
+    __tablename__ = "security_events"
+    __table_args__ = (sa.Index("ix_security_events_kind_created", "kind", "created_at"),)
+
+    id: Mapped[int] = mapped_column(sa.BigInteger, sa.Identity(always=True), primary_key=True)
+    kind: Mapped[str] = mapped_column(sa.String(32))
+    building_id: Mapped[uuid.UUID | None]
+    user_id: Mapped[uuid.UUID | None]
+    detail: Mapped[dict[str, Any] | None]
+    dedupe_key: Mapped[str | None] = mapped_column(sa.String(200), unique=True)
+    created_at: Mapped[datetime] = now_column()

@@ -16,6 +16,7 @@
     uv run python -m app.cli create-storage-bucket
     uv run python -m app.cli gen-vapid-keys
     uv run python -m app.cli telegram-set-webhook https://<api-host>
+    uv run python -m app.cli end-all-sessions
 
 The emails must belong to accounts that already signed up. Nothing personal is printed,
 and no secret either: gen-vapid-keys writes the private key into .env, not the screen.
@@ -30,15 +31,17 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import sqlalchemy as sa
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
+from app.auth.access import ALL_SESSIONS_ENDED_KEY
 from app.auth.gotrue import AuthServiceUnavailable, GoTrueClient, get_gotrue
 from app.config import get_settings
-from app.models import Building, Spot
+from app.models import Building, Spot, SystemSetting
 from app.notify import channels as channel_config
 from app.notify.webpush import generate_keys
 from app.security.runtime import get_email_hasher, get_field_cipher
-from app.services import audit, rotation
+from app.services import audit, rotation, security_events
 from app.services.accounts import find_profile
 from app.services.members import appoint_admin, new_join_code
 from app.storage import StorageClient, StorageUnavailable, get_storage
@@ -196,6 +199,34 @@ def telegram_set_webhook(api_url: str) -> str:
     return f"webhook set: {url}"
 
 
+def end_all_sessions(db: Session) -> str:
+    """The kill switch, for a leak (DR-8 item 6). The caller commits.
+
+    Every session that began before now is refused: ``get_caller`` compares the login
+    time in the token's "amr", which a refresh keeps, with this moment. Deleting
+    ``auth.sessions`` also revokes the refresh tokens; if this role may not, the output
+    says so, and the login time check still holds. Everyone logs in again.
+    """
+    now = utc_now()  # the real clock: it is compared with the tokens' times
+    ended = int(now.timestamp())
+    db.execute(
+        insert(SystemSetting)
+        .values(key=ALL_SESSIONS_ENDED_KEY, value=ended)
+        .on_conflict_do_update(index_elements=["key"], set_={"value": ended, "updated_at": now})
+    )
+    security_events.record(db, security_events.ALL_SESSIONS_ENDED, now)
+    try:
+        with db.begin_nested():
+            deleted = db.execute(sa.text("DELETE FROM auth.sessions")).rowcount
+    except sa.exc.DBAPIError as error:
+        return (
+            "every session that began before now is refused. Deleting auth.sessions failed "
+            f"({type(error.orig).__name__}): delete them in the Supabase dashboard too "
+            "(Authentication > Users > sign out), or as a role that may."
+        )
+    return f"every session that began before now is refused; {deleted} deleted in auth.sessions"
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m app.cli")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -222,6 +253,7 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--env-file", type=Path, default=Path(".env"))
     p = sub.add_parser("telegram-set-webhook", help="point the bot at this server")
     p.add_argument("api_url", help="the API's public address, such as https://<api-host>")
+    sub.add_parser("end-all-sessions", help="after a leak: everyone logs in again (DR-8)")
     return parser
 
 
@@ -265,6 +297,8 @@ def main(
                     message = reencrypt_fields(db, args.check)
                 case "rehash-emails":
                     message = rehash_emails(db, args.check, gotrue)
+                case "end-all-sessions":
+                    message = end_all_sessions(db)
                 case _:
                     message = make_building_admin(db, args.email, args.building_id)
             db.commit()

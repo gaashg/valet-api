@@ -60,7 +60,7 @@ from app.models import (
     SystemSetting,
 )
 from app.models.enums import BookingStatus, MemberStatus, RequestStatus
-from app.services import attempts
+from app.services import attempts, security_events
 from app.services.settings import audit_log_months, effective_settings, global_values
 from app.timeslots import DEFAULT_TIMEZONE, local_today
 
@@ -88,6 +88,7 @@ RETENTION: dict[str, str] = {
     "availability_rules": f"{WINDOW_DAYS} day after valid_until; while live if it has none",
     "invites": f"{INVITE_DAYS} days after it was used or expired",
     "rate_hits": "until its window ends (services/attempts.py)",
+    "security_events": f"{security_events.KEEP_DAYS} days; the user id stays after deletion",
     "roles": f"{DEPARTED_DAYS} days after the resident left; deleted with the account",
     "profiles": f"while the account lives; {ORPHAN_DAYS} days after its last role ends",
     "buildings": "exempt: while the building exists (no personal data)",
@@ -227,6 +228,7 @@ def _purge_fixed(db: Session, now: datetime) -> int:
             sa.func.coalesce(Invite.used_at, Invite.expires_at) < now - timedelta(days=INVITE_DAYS)
         )
     ).rowcount
+    deleted += security_events.purge(db, now)
     db.commit()
     return deleted
 

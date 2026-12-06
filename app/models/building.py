@@ -106,7 +106,8 @@ class SystemSetting(Base):
     __tablename__ = "system_settings"
 
     key: Mapped[str] = mapped_column(sa.String(64), primary_key=True)
-    value: Mapped[int] = mapped_column(server_default=sa.text("-1"))
+    # Big: "sessions_ended_at" holds Unix seconds, past 2038 too (DR-8).
+    value: Mapped[int] = mapped_column(sa.BigInteger, server_default=sa.text("-1"))
     updated_by: Mapped[uuid.UUID | None] = mapped_column(
         sa.ForeignKey("profiles.user_id", ondelete="SET NULL")
     )

@@ -31,6 +31,7 @@ from app.strings import (
     ONE_SPOT,
     PROGRESS,
     RETENTION_FIELDS,
+    SECURITY_ALERTS,
     SPOTS,
     WEEKDAYS,
 )
@@ -98,6 +99,7 @@ KINDS: dict[str, Kind] = {
     "building_message": Kind(url="/notifications", email_fallback="building_message"),
     "tick_failed": Kind(url="/system", urgent=True),
     "retention_changed": Kind(url="/system"),
+    "security_alert": Kind(url="/system", urgent=True),
 }
 
 # Content keys that hold a moment, shown as a time ("18:30").
@@ -189,6 +191,8 @@ def render(
             for key, value in content["retention"].items()
             if key in RETENTION_FIELDS
         )
+    if "alert" in content:
+        values["alert"] = SECURITY_ALERTS[content["alert"]].format(n=content.get("n", ""))
     template = (in_app and NOTIFICATIONS_IN_APP.get(kind)) or NOTIFICATIONS[kind]
     spec = KINDS[kind]
     actions = []

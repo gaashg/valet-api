@@ -46,6 +46,9 @@ class Principal:
     session_id: str | None
     issued_at: int  # the token's "iat", in Unix seconds
     access_token: str  # passed on to Supabase for calls made on the user's behalf
+    # When the session began: the earliest sign-in time in "amr". A refresh keeps it,
+    # while "iat" moves. The token's "iat" when "amr" has no time.
+    logged_in_at: int = 0
 
     @property
     def has_mfa(self) -> bool:
@@ -81,6 +84,7 @@ class TokenVerifier:
                 session_id=claims.get("session_id"),
                 issued_at=int(claims["iat"]),
                 access_token=token,
+                logged_in_at=_logged_in_at(claims.get("amr")) or int(claims["iat"]),
             )
         except InvalidToken:
             raise
@@ -89,6 +93,20 @@ class TokenVerifier:
         except (jwt.PyJWTError, ValueError, KeyError, TypeError) as error:
             # The reason only, never the token.
             raise InvalidToken(type(error).__name__) from None
+
+
+def _logged_in_at(amr: Any) -> int | None:
+    """The earliest "timestamp" in the "amr" claim, a list of {"method", "timestamp"}."""
+    if not isinstance(amr, list):
+        return None
+    times = [
+        entry["timestamp"]
+        for entry in amr
+        if isinstance(entry, dict)
+        and isinstance(entry.get("timestamp"), int)
+        and not isinstance(entry.get("timestamp"), bool)
+    ]
+    return min(times) if times else None
 
 
 def jwks_resolver(jwks_url: str) -> KeyResolver:
