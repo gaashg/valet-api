@@ -57,6 +57,7 @@ SESSIONS_ENDED = "sessions_ended"  # one person's "log out everywhere"
 ALL_SESSIONS_ENDED = "all_sessions_ended"  # the kill switch (app/cli.py)
 DATA_EXPORT = "data_export"  # DR-12
 TICK_FAILED = "tick_failed"
+DELETION_UNSENT = "deletion_unsent"  # a deletion journal line Telegram didn't take (DR-6)
 
 KINDS = frozenset(
     {
@@ -71,6 +72,7 @@ KINDS = frozenset(
         ALL_SESSIONS_ENDED,
         DATA_EXPORT,
         TICK_FAILED,
+        DELETION_UNSENT,
     }
 )
 
@@ -153,6 +155,7 @@ ALERTS = (
     Alert("mfa_codes", MFA_FAILED, 5, per_user=True),
     Alert("search_limit", RATE_LIMITED, 1, routes=SEARCH_ROUTES),  # DR-1
     Alert("guest_links", GUEST_LINK_INVALID, 20),
+    Alert("deletion_lines", DELETION_UNSENT, 1),  # DR-6
 )
 WINDOW = timedelta(hours=1)
 

@@ -11,7 +11,10 @@
 
 Field encryption: add the new key to ``FIELD_ENCRYPTION_KEYS`` with a higher version.
 New values use it at once and old ones still decrypt. ``reencrypt-fields`` then
-re-encrypts what is left, after which the old key can be removed.
+re-encrypts what is left. Then the old key leaves the server's settings, but stays in the
+password manager for 9 weeks: a backup can be up to 8 weeks old, and restoring it needs
+the keys it was written with (design review DR-6). The same goes for an old email hash
+key.
 
 Email hash: add the new key to ``EMAIL_HASH_KEYS``. Logins still find people through
 every key. ``rehash-emails`` recomputes each hash from the encrypted email, and moves the

@@ -17,6 +17,8 @@
     uv run python -m app.cli gen-vapid-keys
     uv run python -m app.cli telegram-set-webhook https://<api-host>
     uv run python -m app.cli end-all-sessions
+    uv run python -m app.cli list-deletions > deletions.txt
+    uv run python -m app.cli reapply-deletions deletions.txt
 
 The emails must belong to accounts that already signed up. Nothing personal is printed,
 and no secret either: gen-vapid-keys writes the private key into .env, not the screen.
@@ -41,7 +43,7 @@ from app.models import Building, Spot, SystemSetting
 from app.notify import channels as channel_config
 from app.notify.webpush import generate_keys
 from app.security.runtime import get_email_hasher, get_field_cipher
-from app.services import audit, rotation, security_events
+from app.services import audit, deletion, deletion_journal, rotation, security_events
 from app.services.accounts import find_profile
 from app.services.members import appoint_admin, new_join_code
 from app.storage import StorageClient, StorageUnavailable, get_storage
@@ -227,6 +229,35 @@ def end_all_sessions(db: Session) -> str:
     return f"every session that began before now is refused; {deleted} deleted in auth.sessions"
 
 
+UUID_PATTERN = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
+
+
+def list_deletions(db: Session) -> str:
+    """Before a restore, against the database that is still there: keep the output. The
+    lines are the same as the system admin's Telegram lines (DR-6)."""
+    found = deletion_journal.lines(db)
+    return "\n".join(found) if found else "the deletion journal is empty"
+
+
+def reapply_deletions(db: Session, text: str, gotrue: Callable[[], GoTrueClient]) -> str:
+    """After a restore (``ops/backup.md``): delete again the ids in ``text`` (the output
+    of list-deletions, or the Telegram lines pasted into a file) and those in this
+    database's journal. No one is notified. Safe to run again."""
+    wanted = {uuid.UUID(found) for found in UUID_PATTERN.findall(text)}
+    wanted |= set(deletion_journal.ids(db))
+    try:
+        auth = gotrue()
+    except RuntimeError as error:  # it deletes in Supabase Auth too
+        raise CliError(str(error)) from None
+    result = deletion.reapply(db, wanted, gotrue=auth, now=utc_now())
+    message = (
+        f"{len(wanted)} ids: {result.deleted} deleted, {result.gone} already gone, "
+        f"{result.skipped} skipped (the system admin: revoke the flag first), "
+        f"{result.failed} failed"
+    )
+    return message + (" (Supabase Auth refused: run again)" if result.failed else "")
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m app.cli")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -254,7 +285,21 @@ def _parser() -> argparse.ArgumentParser:
     p = sub.add_parser("telegram-set-webhook", help="point the bot at this server")
     p.add_argument("api_url", help="the API's public address, such as https://<api-host>")
     sub.add_parser("end-all-sessions", help="after a leak: everyone logs in again (DR-8)")
+    sub.add_parser("list-deletions", help="before a restore: the deleted accounts' ids (DR-6)")
+    p = sub.add_parser("reapply-deletions", help="after a restore: delete them again, quietly")
+    p.add_argument("source", nargs="?", help="a file of ids (list-deletions, Telegram), or -")
     return parser
+
+
+def _read_source(source: str | None) -> str:
+    if source is None:
+        return ""
+    if source == "-":
+        return sys.stdin.read()
+    try:
+        return Path(source).read_text(encoding="utf-8")
+    except OSError as error:
+        raise CliError(f"can't read {source}: {error.strerror}") from None
 
 
 def _default_session() -> Session:
@@ -299,6 +344,10 @@ def main(
                     message = rehash_emails(db, args.check, gotrue)
                 case "end-all-sessions":
                     message = end_all_sessions(db)
+                case "list-deletions":
+                    message = list_deletions(db)
+                case "reapply-deletions":
+                    message = reapply_deletions(db, _read_source(args.source), gotrue)
                 case _:
                     message = make_building_admin(db, args.email, args.building_id)
             db.commit()

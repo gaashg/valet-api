@@ -21,6 +21,8 @@ like every admin action.
 
 import logging
 import uuid
+from collections.abc import Iterable
+from dataclasses import dataclass
 from datetime import datetime
 
 import sqlalchemy as sa
@@ -30,7 +32,7 @@ from app.auth.gotrue import AuthServiceError, AuthServiceUnavailable, GoTrueClie
 from app.errors import ApiError
 from app.models import Profile, Role
 from app.models.enums import MemberRole, MemberStatus
-from app.services import audit, members
+from app.services import audit, deletion_journal, members, notifications
 
 log = logging.getLogger(__name__)
 
@@ -70,6 +72,7 @@ def delete_account(
         change={"buildings": buildings},
     )
     db.execute(sa.delete(Profile).where(Profile.user_id == user_id))  # roles cascade
+    deletion_journal.record(db, user_id, now)  # DR-6: a restore deletes it again
     db.flush()
 
     try:
@@ -89,3 +92,37 @@ def delete_account(
         # the system admin removes the row by hand.
         log.error("account deletion: commit failed after the auth user was deleted")
         raise
+
+
+@dataclass
+class Reapplied:
+    deleted: int = 0
+    gone: int = 0  # no profile here: deleted before the backup, or never existed
+    skipped: int = 0  # the system admin: revoke the flag first, then run again
+    failed: int = 0  # Supabase Auth refused or was down: run again
+
+
+def reapply(
+    db: Session, user_ids: Iterable[uuid.UUID], *, gotrue: GoTrueClient, now: datetime
+) -> Reapplied:
+    """After a restore: delete again each account deleted since the backup (DR-6). The
+    same path as deleting from the profile, with no notifications: the people were told
+    the first time. Each account commits on its own, so a run that stops can be repeated.
+    """
+    result = Reapplied()
+    for user_id in sorted(set(user_ids)):
+        if db.get(Profile, user_id) is None:
+            result.gone += 1
+            continue
+        try:
+            with notifications.muted(db):
+                delete_account(db, user_id, has_mfa=True, gotrue=gotrue, now=now)
+        except ApiError as error:
+            db.rollback()
+            if error.code == "SYSTEM_ADMIN_ACCOUNT":
+                result.skipped += 1
+            else:
+                result.failed += 1
+            continue
+        result.deleted += 1
+    return result

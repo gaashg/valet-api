@@ -34,9 +34,10 @@ def public_tables(connection: sa.Connection) -> dict[str, bool]:
     return {name: rls for name, rls in rows}
 
 
-def test_sixteen_tables() -> None:
-    """The 14 of design 5.1, plus rate_hits (migration 0006) and security_events (0012)."""
-    assert len(Base.metadata.tables) == 16
+def test_seventeen_tables() -> None:
+    """The 14 of design 5.1, plus rate_hits (migration 0006), security_events (0012) and
+    deletion_journal (0013)."""
+    assert len(Base.metadata.tables) == 17
 
 
 def test_models_match_migrations(engine: sa.Engine) -> None:

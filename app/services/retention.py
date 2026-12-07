@@ -60,7 +60,7 @@ from app.models import (
     SystemSetting,
 )
 from app.models.enums import BookingStatus, MemberStatus, RequestStatus
-from app.services import attempts, security_events
+from app.services import attempts, deletion_journal, security_events
 from app.services.settings import audit_log_months, effective_settings, global_values
 from app.timeslots import DEFAULT_TIMEZONE, local_today
 
@@ -89,6 +89,7 @@ RETENTION: dict[str, str] = {
     "invites": f"{INVITE_DAYS} days after it was used or expired",
     "rate_hits": "until its window ends (services/attempts.py)",
     "security_events": f"{security_events.KEEP_DAYS} days; the user id stays after deletion",
+    "deletion_journal": "9 weeks after the deletion, longer than the oldest backup (DR-6)",
     "roles": f"{DEPARTED_DAYS} days after the resident left; deleted with the account",
     "profiles": f"while the account lives; {ORPHAN_DAYS} days after its last role ends",
     "buildings": "exempt: while the building exists (no personal data)",
@@ -229,6 +230,7 @@ def _purge_fixed(db: Session, now: datetime) -> int:
         )
     ).rowcount
     deleted += security_events.purge(db, now)
+    deleted += deletion_journal.purge(db, now)
     db.commit()
     return deleted
 
@@ -265,7 +267,7 @@ def remove_departed(db: Session, now: datetime, auth_admin: AuthAdmin) -> int:
             db.execute(sa.delete(Role).where(Role.user_id == user_id, departed))
             db.commit()
             continue
-        outcome = _delete_account(db, user_id, auth_admin, "departed")
+        outcome = _delete_account(db, user_id, auth_admin, "departed", now)
         if outcome is None:
             break
         deleted += outcome
@@ -304,7 +306,7 @@ def remove_orphans(db: Session, now: datetime, auth_admin: AuthAdmin) -> int:
         ):
             db.rollback()
             continue
-        outcome = _delete_account(db, user_id, auth_admin, "orphans")
+        outcome = _delete_account(db, user_id, auth_admin, "orphans", now)
         if outcome is None:
             break
         deleted += outcome
@@ -312,7 +314,7 @@ def remove_orphans(db: Session, now: datetime, auth_admin: AuthAdmin) -> int:
 
 
 def _delete_account(
-    db: Session, user_id: uuid.UUID, auth_admin: AuthAdmin, job: str
+    db: Session, user_id: uuid.UUID, auth_admin: AuthAdmin, job: str, now: datetime
 ) -> bool | None:
     """Delete the person's Supabase Auth user, then their profile, and commit. Roles,
     notifications and the like go with the profile. True: deleted. False: Auth refused,
@@ -332,6 +334,7 @@ def _delete_account(
         db.rollback()
         return None
     db.execute(sa.delete(Profile).where(Profile.user_id == user_id))
+    deletion_journal.record(db, user_id, now)  # DR-6: a restore deletes it again
     db.commit()
     return True
 

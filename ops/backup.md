@@ -114,6 +114,13 @@ Everything since the backup is lost: up to a week of bookings and free time. Aft
 
 Restore into a **new** Supabase project. It is safer than cleaning the damaged one.
 
+**Before anything else, save the deletion journal** (design review DR-6). The backup holds the accounts deleted since it was made, and they must be deleted again:
+
+- If the old database still answers, run `uv run python -m app.cli list-deletions > ../deletions.txt` with `DATABASE_URL` set to it.
+- In any case, copy the `deleted: <id> <date>` lines from the system admin's Telegram chat since the backup's date, and add them to `../deletions.txt`. They are there for a database that is lost.
+
+**The keys:** if a key was rotated since the backup, the backup needs the old one. Take it from the password manager (retired keys are kept 9 weeks), and put it back in the list alongside the newest until step 8.
+
 Download and decrypt the latest backup as in the drill: step 1, and the two `gpg` commands of step 2. Set `B=../.tools/pgsql/bin`, and set `URL` to the new project's Session pooler string.
 
 1. Set up the new project as the first time (PROGRESS.md, stage 0): region, Auth settings, URL configuration, the Send Email hook and 2FA (TOTP).
@@ -140,5 +147,17 @@ Download and decrypt the latest backup as in the drill: step 1, and the two `gpg
    - `SUPABASE_URL` and the Supabase keys
 
 7. Update the `BACKUP_DATABASE_URL` secret.
+
+8. Delete again the accounts deleted since the backup. No one is notified: they were told the first time.
+
+   It deletes in Supabase Auth too, so it needs the new project's keys. Paste the secret key at the prompt, as in the drill:
+
+   ```bash
+   read -rs SUPABASE_SECRET_KEY; export SUPABASE_SECRET_KEY SUPABASE_URL=https://<new-project>.supabase.co
+   DATABASE_URL="$URL" uv run python -m app.cli reapply-deletions ../deletions.txt
+   unset SUPABASE_SECRET_KEY SUPABASE_URL
+   ```
+
+   It reads every id in the file, adds the ones in the restored journal, and prints how many were deleted, already gone, skipped or failed. Run it again if any failed. A skipped one is the system admin: revoke the flag first (`revoke-system-admin`), then run it again. Then delete `../deletions.txt`. If an old key was put back for the restore, run `reencrypt-fields` and `rehash-emails`, and take it out again.
 
 Everyone logs in again, because the new project signs new sessions. Passwords and 2FA still work.

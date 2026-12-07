@@ -104,3 +104,21 @@ class SecurityEvent(Base):
     detail: Mapped[dict[str, Any] | None]
     dedupe_key: Mapped[str | None] = mapped_column(sa.String(200), unique=True)
     created_at: Mapped[datetime] = now_column()
+
+
+class DeletionJournal(Base):
+    """An account that was deleted, so a restored backup can delete it again (DR-6).
+
+    Only the internal id and times: no name, building or reason. The system admin also
+    gets each id in Telegram, which outlives a lost database; ``notified_at`` stays empty
+    until that line is sent, so the table is also the retry queue. ``failed_at`` is the
+    first failed send, so the security event for it is written once. Kept 9 weeks, longer
+    than the oldest backup (``app/services/deletion_journal.py``).
+    """
+
+    __tablename__ = "deletion_journal"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    deleted_at: Mapped[datetime]
+    notified_at: Mapped[datetime | None]
+    failed_at: Mapped[datetime | None]

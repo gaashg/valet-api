@@ -309,6 +309,7 @@ SECURITY_ALERTS = {
     "mfa_codes": "{n} קודים שגויים של אימות דו-שלבי בחשבון אחד בשעה האחרונה.",
     "search_limit": "{n} פעמים שמשתמשים הגיעו למגבלת החיפוש בשעה האחרונה.",
     "guest_links": "{n} ניסיונות עם קישור אורח שגוי בשעה האחרונה.",
+    "deletion_lines": "שורות מיומן המחיקות לא נשלחו לטלגרם, והשרת ינסה שוב.",
 }
 # How "retention_changed" names each setting; {n} is the new value.
 RETENTION_FIELDS = {

@@ -27,7 +27,8 @@ import json
 import logging
 import secrets
 import uuid
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Literal, TypedDict
@@ -89,6 +90,20 @@ def prefs_of(profile: Profile) -> dict[str, bool]:
     return {key: bool(stored.get(key, default)) for key, default in DEFAULT_PREFS.items()}
 
 
+MUTED = "notifications_muted"
+
+
+@contextmanager
+def muted(db: Session) -> Iterator[None]:
+    """No one is told of what happens inside: ``reapply-deletions`` after a restore (DR-6).
+    The people were told when the deletion first happened."""
+    db.info[MUTED] = True
+    try:
+        yield
+    finally:
+        db.info.pop(MUTED, None)
+
+
 def notify(
     db: Session,
     recipient_id: uuid.UUID,
@@ -100,9 +115,12 @@ def notify(
     dedupe_key: str | None = None,
     deliver_after: datetime | None = None,
 ) -> Notification | None:
-    """Add a notification to the current transaction. ``None`` if ``dedupe_key`` was used."""
+    """Add a notification to the current transaction. ``None`` if ``dedupe_key`` was used,
+    or inside ``muted``."""
     if kind not in KINDS:
         raise ValueError(f"unknown notification kind {kind}")
+    if db.info.get(MUTED):
+        return None
     row = Notification(
         id=uuid.uuid4(),  # known now, so the action's own flush order doesn't matter
         recipient_id=recipient_id,
