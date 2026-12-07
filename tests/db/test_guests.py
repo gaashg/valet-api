@@ -325,8 +325,11 @@ def test_the_first_browser_to_claim_a_spot_keeps_it(
     assert row.claimed_device_hash == hashlib.sha256(device.encode()).digest()
 
     assert error(claim(client, token, first)) == (409, "ALREADY_CLAIMED")
-    stranger = {s["booking_id"]: s for s in view(client, token)["spots"]}
-    assert (stranger[first]["state"], stranger[first]["claimed_at"]) == ("taken", None)
+    # Another browser sees only the spot still free (DR-17).
+    stranger = view(client, token)
+    assert [(s["booking_id"], s["state"]) for s in stranger["spots"]] == [
+        (two_for_a_guest[1], "free")
+    ]
     assert claim(client, token, first, device).status_code == 200  # a second tap
 
     [item] = center(client, people["booker"])["items"]
@@ -335,6 +338,46 @@ def test_the_first_browser_to_claim_a_spot_keeps_it(
     mine = client.get("/api/bookings", headers=bearer(people["booker"].user_id)).json()
     claimed = {b["id"]: moment(b["guest_claimed_at"]) for b in mine["bookings"]}
     assert claimed == {first: at(6), two_for_a_guest[1]: None}
+
+
+def test_once_every_spot_is_taken_another_browser_sees_only_that(
+    client: TestClient, db: Session, building: Building, people, spots, storage, two_for_a_guest
+) -> None:
+    """Design review DR-17: a forwarded or leaked link shows nothing after the guest parks."""
+    building.settings = {
+        "guest_arrival_instructions": "הכניסה מרחוב הגפן",
+        "guest_address": "הגפן 5, תל אביב",
+    }
+    plan = ParkingMap(
+        building_id=building.id, floor="-1", image_path="b/p.png", width=800, height=600
+    )
+    db.add(plan)
+    db.flush()
+    storage.objects["b/p.png"] = (b"png", "image/png")
+    spots[0].map_id, spots[0].map_polygon = plan.id, [[0.1, 0.1], [0.2, 0.1], [0.2, 0.2]]
+    db.commit()
+    token = share(client, people["booker"], *two_for_a_guest)["token"]
+    device = claim(client, token, two_for_a_guest[0]).json()["device"]
+    claim(client, token, two_for_a_guest[1], device)
+
+    response = page(client, token, plans=True)
+
+    assert response.json() == {
+        "released": False,
+        "in_use": True,
+        "building": "Test building",
+        "booker": None,
+        "instructions": "",
+        "address": "",
+        "spots": [],
+        "plans": [],
+    }
+    for secret in ("הגפן", "דנה", "b/p.png"):
+        assert secret not in response.text
+    # The browser that parked still sees everything.
+    mine = view(client, token, device, plans=True)
+    assert (mine["in_use"], mine["address"], len(mine["spots"])) == (False, "הגפן 5, תל אביב", 2)
+    assert len(mine["plans"]) == 1
 
 
 def test_one_browser_keeps_its_device_for_a_second_spot(
@@ -432,6 +475,7 @@ def test_a_guest_vacates_and_the_rest_of_the_time_is_free(
     assert response.status_code == 200, response.text
     assert response.json() == {
         "released": True,
+        "in_use": False,
         "building": None,
         "booker": None,
         "instructions": "",
@@ -444,7 +488,7 @@ def test_a_guest_vacates_and_the_rest_of_the_time_is_free(
     assert Interval.of(row.period).end == at(9.5)
     assert view(client, token, device)["released"] is True  # only the thank-you from now on
     other = {s["booking_id"]: s["state"] for s in view(client, token)["spots"]}
-    assert other == {two_for_a_guest[0]: "taken", two_for_a_guest[1]: "free"}
+    assert other == {two_for_a_guest[1]: "free"}
     # The rest of the time is the owner's again: someone else can book it.
     book(client, people["owner12"], spots[0], at(9.5), at(11))
     assert "guest_vacated" not in kinds(client, people["booker"])  # off by default

@@ -181,6 +181,9 @@ class PlanOut(BaseModel):
 
 class GuestViewOut(BaseModel):
     released: bool  # this browser's spot was released: show only the thank-you
+    # Every spot is taken, none by this browser: show only the building's name and
+    # "החנייה כבר בשימוש" (DR-17). A browser that hasn't parked sees only free spots.
+    in_use: bool = False
     building: str | None
     booker: str | None  # first name only
     instructions: str
@@ -219,6 +222,7 @@ def _plans_out(plans: list[service.Plan], storage: StorageClient | None) -> list
 def _view_out(view: service.GuestView, storage: StorageClient | None = None) -> GuestViewOut:
     return GuestViewOut(
         released=view.released,
+        in_use=view.in_use,
         building=view.building,
         booker=view.booker,
         instructions=view.instructions,

@@ -247,6 +247,9 @@ class Plan:
 @dataclass
 class GuestView:
     released: bool = False  # this browser released its spot: show only the thank-you
+    # Every spot is taken, none by this browser: show only the building's name and
+    # "החנייה כבר בשימוש" (design review DR-17).
+    in_use: bool = False
     building: str | None = None
     booker: str | None = None
     instructions: str = ""
@@ -325,6 +328,12 @@ def _view(
         # This browser's spot was released, by the guest or for them. It sees only the
         # thank-you from now on (design 7.10 items 11-12).
         return GuestView(released=True)
+    if not any(is_open(b) for b in mine):
+        # A browser that hasn't parked sees only the spots still free: a forwarded or
+        # leaked link shows nothing about a spot someone already took (DR-17).
+        rows = [(b, s) for b, s in rows if b.claimed_at is None and is_open(b)]
+        if not rows:
+            return GuestView(in_use=True, building=found.building.name)
     spots = []
     for booking, spot in rows:
         period = Interval.of(booking.period)
