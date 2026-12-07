@@ -131,6 +131,8 @@ def test_turning_a_spot_on_continues_its_rules(
     """Off and on again: what the owner withdrew from a rule's day stays withdrawn, and
     only the days that came into the horizon meanwhile are added (CR-17)."""
     spot7 = spots[0]
+    db.get(Building, spot7.building_id).settings = {"max_days_ahead": 14}
+    db.commit()
     owner = bearer(people["owner7"].user_id)
     rule = {"spot_id": str(spot7.id), "weekdays": [1, 2, 3, 4, 5, 6, 7]}
     response = client.post(

@@ -16,11 +16,14 @@ Spot 7 belongs to one owner, spot 12 to another, and spot 15 to the searcher.
 from datetime import UTC, datetime, timedelta
 
 import pytest
+import sqlalchemy as sa
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
-from app.models import Availability, Booking, Building, Profile, Spot
+from app.models import Availability, Booking, Building, Profile, RateHit, SecurityEvent, Spot
 from app.models.enums import BookingStatus, MemberStatus
+from app.services import attempts
+from app.services import security_events as events
 from app.services.spots import assign
 from app.timeslots import Interval
 from tests.auth_helpers import bearer
@@ -257,8 +260,10 @@ def test_equal_spots_are_in_natural_number_order(
 
 
 def test_search_limits(
-    client: TestClient, clock: Clock, db: Session, people: dict[str, Profile]
+    client: TestClient, clock: Clock, db: Session, building: Building, people: dict[str, Profile]
 ) -> None:
+    building.settings = {"max_days_ahead": 14}
+    db.commit()
     searcher = people["searcher"]
     cases = [
         ((at(12), at(10)), 422, "INVALID_RANGE"),
@@ -278,6 +283,16 @@ def test_search_limits(
     params = {"start": "2026-12-10T09:00", "end": "2026-12-10T10:00"}
     response = client.get("/api/search", params=params, headers=bearer(searcher.user_id))
     assert response.json()["code"] == "VALIDATION_ERROR"
+
+
+def test_residents_search_three_days_ahead_by_default(
+    client: TestClient, clock: Clock, people: dict[str, Profile]
+) -> None:
+    """Design review DR-1, open issue 20: the owner chose 3 days."""
+    searcher = people["searcher"]
+    assert search(client, searcher, at(5, day=13), at(6, day=13)).status_code == 200
+    too_far = search(client, searcher, at(9, day=13), at(10, day=13))
+    assert too_far.json()["code"] == "TOO_FAR_AHEAD"
 
 
 def test_only_active_residents_search(
@@ -308,3 +323,60 @@ def test_published_rule_time_is_found(
     spot = search(client, people["searcher"], at(6, day=11), at(12, day=11)).json()["spots"][0]
     assert spot["number"] == "7"
     assert spot["free"] == [{"start": iso(at(8, day=11)), "end": iso(at(12, day=11))}]
+
+
+# --- per-user limits (design review DR-1) ---------------------------------------------
+
+
+def used(db: Session, user: Profile, limit: attempts.Limit, count: int, at: datetime) -> None:
+    key = attempts._key(attempts.user_key(user.user_id))
+    db.add_all(RateHit(bucket=limit.bucket, key=key, at=at) for _ in range(count))
+    db.commit()
+
+
+def count(client: TestClient, user: Profile, start: datetime, end: datetime):
+    params = {"start": start.isoformat(), "end": end.isoformat()}
+    return client.get("/api/search/count", params=params, headers=bearer(user.user_id))
+
+
+def test_a_hundred_and_twenty_searches_an_hour(
+    client: TestClient, clock: Clock, db: Session, people: dict[str, Profile]
+) -> None:
+    searcher, other = people["searcher"], people["owner7"]
+    used(db, searcher, attempts.SEARCH_USER, 119, clock.now - timedelta(minutes=30))
+    assert search(client, searcher, at(9), at(10)).status_code == 200
+    refused = search(client, searcher, at(9), at(10))
+    assert (refused.status_code, refused.json()["code"]) == (429, "RATE_LIMITED")
+    assert int(refused.headers["Retry-After"]) == 30 * 60
+    assert search(client, other, at(9), at(10)).status_code == 200  # per user
+    assert count(client, searcher, at(9), at(10)).status_code == 200  # its own limit
+    [event] = db.scalars(sa.select(SecurityEvent)).all()
+    assert (event.kind, event.user_id, event.detail["route"]) == (
+        events.RATE_LIMITED,
+        searcher.user_id,
+        "/api/search",
+    )
+    clock.now += timedelta(minutes=31)
+    assert search(client, searcher, at(9, day=11), at(10, day=11)).status_code == 200
+
+
+def test_six_hundred_searches_a_day(
+    client: TestClient, clock: Clock, db: Session, people: dict[str, Profile]
+) -> None:
+    searcher = people["searcher"]
+    used(db, searcher, attempts.SEARCH_USER_DAY, 600, clock.now - timedelta(hours=5))
+    assert search(client, searcher, at(9), at(10)).json()["code"] == "RATE_LIMITED"
+    clock.now += timedelta(hours=19, minutes=1)
+    assert search(client, searcher, at(9, day=11), at(10, day=11)).status_code == 200
+
+
+def test_the_count_says_only_how_many_are_free(
+    client: TestClient, clock: Clock, db: Session, people: dict[str, Profile], spots: list[Spot]
+) -> None:
+    for spot in spots:  # the searcher's own spot 15 never counts
+        free(db, spot, at(8), at(12))
+    assert count(client, people["searcher"], at(9), at(10)).json() == {"full_count": 2}
+    assert count(client, people["searcher"], at(9), at(13)).json() == {"full_count": 0}
+    used(db, people["searcher"], attempts.COUNT_USER, 118, clock.now)
+    assert count(client, people["searcher"], at(9), at(10)).status_code == 429
+    assert search(client, people["searcher"], at(9), at(10)).status_code == 200

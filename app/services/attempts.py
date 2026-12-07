@@ -7,7 +7,7 @@
 #
 # Additional terms under Section 7(b): see the NOTICE file.
 
-"""Limits on auth attempts, counted in the database (design 6.2, "account theft").
+"""Limits on auth attempts and searches, counted in the database (design 6.2).
 
 Supabase Auth limits requests per address, but every request reaches it from this
 server, so its limits can't tell one person from another. These limits do:
@@ -16,6 +16,8 @@ server, so its limits can't tell one person from another. These limits do:
 - Failed two-factor codes, per user.
 - Auth emails (signup, resend, magic link, reset), per email and per address. Every
   request counts, whether the account exists or not, so a limit never tells.
+- Searches, per user (design review DR-1): mapping when a spot is free takes many
+  searches. Every search counts.
 
 Counts live in ``rate_hits``, so they hold across server instances. Keys are keyed
 hashes (``EmailHasher.rate_key``): no email or address is stored. The daily retention
@@ -65,6 +67,17 @@ MAIL_ADDRESS = Limit("mail:address", 20, timedelta(hours=1))
 # Wrong building codes per person. A code shows the building's name and spot numbers,
 # and 8 characters can be guessed only with many tries.
 JOIN_USER = Limit("join:user", 10, timedelta(hours=1))
+# Searches per user (DR-1). The home screen asks /search/count every 60 s instead, with
+# its own limit: two open tabs fit in it. Each hit is a security event and an alert.
+SEARCH_USER = Limit("search:user", 120, timedelta(hours=1))
+SEARCH_USER_DAY = Limit("search:user:day", 600, timedelta(days=1))
+COUNT_USER = Limit("search-count:user", 120, timedelta(hours=1))
+# "Download my data" (DR-12): the fastest way to take everything from a stolen account.
+EXPORT_USER = Limit("export:user", 3, timedelta(days=1))
+
+
+def user_key(user_id: object) -> str:
+    return f"user:{user_id}"
 
 
 def email_key(email: str) -> str:

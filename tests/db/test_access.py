@@ -140,7 +140,7 @@ def test_me_shows_pending_membership_and_spots(
             "status": "pending",
             "spots": ["12"],
             # The building's own value, and the defaults for the rest (web CR-2).
-            "limits": {"max_booking_minutes": 240, "max_days_ahead": 14, "max_future_bookings": 4},
+            "limits": {"max_booking_minutes": 240, "max_days_ahead": 3, "max_future_bookings": 4},
         }
     ]
 

@@ -250,7 +250,7 @@ def test_settings_change_and_bounds(
 ) -> None:
     response = client.get("/api/admin/settings", headers=as_admin)
     assert response.status_code == 200
-    assert response.json()["values"]["max_days_ahead"] == 14
+    assert response.json()["values"]["max_days_ahead"] == 3
     assert response.json()["locked"] == []
 
     response = client.patch("/api/admin/settings", json={"max_days_ahead": 30}, headers=as_admin)

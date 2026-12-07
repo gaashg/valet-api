@@ -33,7 +33,8 @@ class BuildingSettings(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     max_booking_minutes: int = Field(default=12 * 60, ge=10, le=7 * 24 * 60, multiple_of=10)
-    max_days_ahead: int = Field(default=14, ge=1, le=90)
+    # 3 days, the owner's choice in design review DR-1 (open issue 20); 14 before.
+    max_days_ahead: int = Field(default=3, ge=1, le=90)
     max_future_bookings: int = Field(default=4, ge=1, le=50)
     # In steps of 5 minutes, so the 5-minute tick can keep them (design review DR-18).
     reminder_minutes_before_end: int = Field(default=15, ge=0, le=120, multiple_of=5)

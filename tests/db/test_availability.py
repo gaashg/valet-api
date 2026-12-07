@@ -40,6 +40,13 @@ def period(start: datetime, end: datetime) -> dict[str, str]:
     return {"start": start.isoformat(), "end": end.isoformat()}
 
 
+@pytest.fixture(autouse=True)
+def two_weeks_ahead(db: Session, building: Building) -> None:
+    """These tests were written for a 14-day horizon; the default is 3 days since DR-1."""
+    building.settings = {"max_days_ahead": 14}
+    db.commit()
+
+
 @pytest.fixture
 def owner(db: Session, building: Building, spots: list[Spot]) -> Profile:
     """Assigned to spot 7."""
