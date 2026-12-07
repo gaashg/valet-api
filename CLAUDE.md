@@ -23,7 +23,7 @@ All commands run from this folder, through uv.
 
 - Ask before adding any dependency: every download needs approval.
 - Never run a migration against production without asking.
-- The web app's end-to-end tests start this API through `devtools/e2e_server.py`. A change to the seed or the fakes there can break them: run `npm run e2e` in `../parking-web`.
+- The web app's end-to-end tests start this API through `devtools/e2e_server.py`. A change to the seed or the fakes there can break them: run `npm run e2e` in `../parking-web`. Its `PRIVACY_VERSION` follows the web app's (`src/lib/privacy.ts`).
 
 ## Layout
 
@@ -34,8 +34,9 @@ app/
   config.py        settings from env (.env locally); secrets have no defaults
   cli.py           setup commands (create-building, add-spots, grant-system-admin,
                    gen-vapid-keys, telegram-set-webhook, ...), key rotation
-                   (reencrypt-fields, rehash-emails) and the kill switch
-                   (end-all-sessions, ../docs/incident-procedure.md)
+                   (reencrypt-fields, rehash-emails), the kill switch
+                   (end-all-sessions, ../docs/incident-procedure.md), and
+                   list-deletions and reapply-deletions for a restore (ops/backup.md)
   strings.py       every Hebrew UI string: errors, emails, notifications, bot replies
   text.py          cut_text: shortens text without splitting a letter from its marks,
                    an emoji sequence or a flag
@@ -48,6 +49,8 @@ app/
   api/             routers, one file per area; internal.py is for other services only
                    (the auth email hook, the tick, keepalive, the Telegram webhook);
                    watch.py writes a security event for each refused or wrong request
+                   schema_gate.py: 503 MAINTENANCE while the database is behind the
+                   code; bump SCHEMA_HEAD with every new migration
   auth/            token check (tokens), the permission layer (access), the Supabase
                    Auth client (gotrue), webhook signatures (webhooks)
   services/        business logic the routers call (accounts, members, spots, maps,
@@ -61,6 +64,8 @@ app/
                    deletion: a person deleting their own account; rotation: moving
                    stored values onto the newest key; locking: the order every
                    transaction locks rows in, read it before adding a FOR UPDATE;
+                   deletion_journal: every deleted account, sent to the system admin
+                   in Telegram, for reapply-deletions after a restore (DR-6);
                    departure: a resident leaves (tenant change); deactivation: a
                    spot turned off or on; building_messages: the admin's messages;
                    retention: the daily deletions, departed residents and accounts
@@ -73,8 +78,8 @@ app/
                    math and local days
   mail/            email templates and the Gmail SMTP sender
   db/              engine and session, Base and naming convention, encrypted column types
-  models/          the 16 tables (design 5.1's 14, plus rate_hits and security_events),
-                   and enums
+  models/          the 17 tables (design 5.1's 14, plus rate_hits, security_events and
+                   deletion_journal), and enums
   security/        field encryption (AES-GCM), keyrings, email hash
 migrations/        Alembic; versions/NNNN_<slug>.py
 ops/               what the admin runs by hand: tick-schedule.sql (pg_cron, once per
@@ -114,6 +119,7 @@ Spot residents: each entry of `spots.assigned_residents` is `{"user": <id>, "sin
 - **RLS.** Every new table gets `ENABLE ROW LEVEL SECURITY`, with no policies, in its migration. `tests/db/test_schema.py` fails otherwise.
 - **Migrations.**
   - Keep them backward compatible with the code that is live. Expand first, and contract in a later release.
+  - A new migration raises `SCHEMA_HEAD` in `app/api/schema_gate.py` (a test checks it). Run it on production before pushing the code that needs it: until then, that code answers 503 MAINTENANCE.
   - Don't import from `app/`.
   - Write encrypted columns as `sa.LargeBinary()`, and statuses as `sa.String(32)`.
   - Review autogenerate output by hand. It renders `app.db.types` and `sa.Enum`, and it drops `use_alter` foreign keys.

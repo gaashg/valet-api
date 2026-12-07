@@ -20,7 +20,9 @@ TEST_KEY_2 = base64.b64encode(bytes(range(32, 64))).decode()
 
 _TEST_ENV = {
     "ENVIRONMENT": "test",
-    "DATABASE_URL": "postgresql://unused@localhost:1/unused",
+    # Nothing listens there. The timeout makes a test that reaches for it fail at once:
+    # on some machines a refused local connection waits instead of failing.
+    "DATABASE_URL": "postgresql://unused@localhost:1/unused?connect_timeout=2",
     "FIELD_ENCRYPTION_KEYS": f"1:{TEST_KEY_1}",
     "EMAIL_HASH_KEYS": f"1:{TEST_KEY_2}",
     "INTERNAL_ROUTE_SECRET": "test-internal-route-secret-0123456789abcdef",
@@ -57,6 +59,16 @@ for _settings in (DatabaseSettings, Settings):
 
 
 import pytest  # noqa: E402  (after the environment is set)
+
+
+@pytest.fixture(autouse=True)
+def _schema_gate_passed():
+    """Tests without a database use app.main's app, which has none to read: its schema
+    gate (app/api/schema_gate.py) starts as passed. tests/db/ builds its own app, with
+    the gate as it is, and tests/db/test_schema_gate.py tests it."""
+    from app.main import app
+
+    app.state.schema.ready = True
 
 
 @pytest.fixture(autouse=True)

@@ -91,6 +91,7 @@ ERRORS: dict[str, str] = {
     "SPOT_REQUIRED": "צריך לבחור חנייה.",
     "CHANNEL_UNAVAILABLE": "הערוץ הזה עוד לא זמין. אפשר לנסות ערוץ אחר.",
     "SERVICE_UNAVAILABLE": "השירות לא זמין כרגע. אפשר לנסות שוב בעוד כמה דקות.",
+    "MAINTENANCE": "המערכת בעדכון. אפשר לנסות שוב בעוד כמה דקות.",
     "TRY_AGAIN": "מישהו אחר שינה את אותם הפרטים באותו רגע. אפשר לנסות שוב.",
     # The framework's own answers, and a failure nothing else caught (CR-14).
     "NOT_FOUND": "הכתובת לא נמצאה.",

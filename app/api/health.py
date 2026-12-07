@@ -9,17 +9,20 @@
 
 from typing import Literal
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from pydantic import BaseModel
 
 router = APIRouter(tags=["health"])
 
 
 class HealthResponse(BaseModel):
-    status: Literal["ok"]
+    # "maintenance": the last check found the database behind the code (DR-9).
+    status: Literal["ok", "maintenance"]
 
 
 @router.get("/health", response_model=HealthResponse)
-def health() -> HealthResponse:
-    """Liveness only. It does not touch the database or reveal configuration."""
-    return HealthResponse(status="ok")
+def health(request: Request) -> HealthResponse:
+    """Liveness. It does not touch the database or reveal configuration: it only says
+    whether the last schema check (``app/api/schema_gate.py``) found the database behind."""
+    behind = request.app.state.schema.behind
+    return HealthResponse(status="maintenance" if behind else "ok")

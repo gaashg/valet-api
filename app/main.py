@@ -32,6 +32,7 @@ from app.api import (
     system,
 )
 from app.api.prefix import API_PREFIX
+from app.api.schema_gate import SchemaState, schema_gate
 from app.api.watch import watch
 from app.errors import install_error_handlers
 from app.middleware import SecurityMiddleware
@@ -50,9 +51,11 @@ def create_app() -> FastAPI:
     install_error_handlers(app)
     app.add_middleware(TimeFloorMiddleware)
     app.add_middleware(SecurityMiddleware)  # added last: the outer one
+    # While the database is behind the code, every route but health answers 503 (DR-9).
+    app.state.schema = SchemaState()
+    app.include_router(health.router, prefix=API_PREFIX)
     # Every refused or wrong request leaves a security event (DR-8).
-    api = APIRouter(prefix=API_PREFIX, dependencies=[Depends(watch)])
-    api.include_router(health.router)
+    api = APIRouter(prefix=API_PREFIX, dependencies=[Depends(schema_gate), Depends(watch)])
     api.include_router(about.router)
     api.include_router(auth.router)
     api.include_router(me.router)
