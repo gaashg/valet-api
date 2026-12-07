@@ -15,17 +15,34 @@
  * Install it ONLY in the system's Gmail account (GMAIL_ADDRESS), never in a personal
  * one: it gets full access to the mailbox it runs in.
  *
- * Setup, once, signed in as the system account:
- * 1. https://script.google.com -> New project. Paste this file.
- * 2. Services (+) -> Gmail API -> Add. Keep the identifier "Gmail".
- * 3. Project settings -> "Show appsscript.json". In it, set
- *      "oauthScopes": ["https://mail.google.com/"]
- *    (deleting for good needs this scope).
- * 4. Run cleanSent once and approve the permissions.
+ * Setup, once, signed in as the system account. The Gmail service is turned on in the
+ * manifest, so the editor's Services (+) button isn't needed:
+ * 1. https://script.google.com -> New project. Paste this file over the sample code.
+ * 2. Project settings (the gear) -> tick Show "appsscript.json" manifest file in editor.
+ * 3. Back in the editor, open appsscript.json and replace all of it with:
+ *      {
+ *        "timeZone": "Asia/Jerusalem",
+ *        "dependencies": {
+ *          "enabledAdvancedServices": [
+ *            { "userSymbol": "Gmail", "serviceId": "gmail", "version": "v1" }
+ *          ]
+ *        },
+ *        "oauthScopes": ["https://mail.google.com/"],
+ *        "exceptionLogging": "STACKDRIVER",
+ *        "runtimeVersion": "V8"
+ *      }
+ *    Save. (Deleting for good needs the mail.google.com scope.)
+ * 4. Pick cleanSent in the function list, Run, and approve the permissions. The log
+ *    shows "removed N".
  * 5. Triggers (the clock) -> Add trigger -> cleanSent, time-driven, day timer, 3am-4am.
  *
  * It deletes for good. Moving to Trash would keep the mail 30 more days. The log holds
  * only a count: never a subject or a recipient.
+ *
+ * Fallback, only if step 3 or 4 fails with an error about the Gmail service: use
+ * cleanSentToTrash in step 5 instead. It needs no service, but Gmail empties the Trash
+ * only after 30 days, so sent mail stays up to about 37 days, not 7. That's a change to
+ * design 4.1 and the privacy policy: tell the developer before using it.
  */
 
 const QUERY = "in:sent older_than:7d";
@@ -42,4 +59,17 @@ function cleanSent() {
     removed += ids.length;
   }
   console.log("removed " + removed);
+}
+
+const TRASH_PAGE = 100; // moveThreadsToTrash takes up to 100 threads
+
+function cleanSentToTrash() {
+  let moved = 0;
+  while (moved < MAX_PER_RUN) {
+    const threads = GmailApp.search(QUERY, 0, TRASH_PAGE);
+    if (threads.length === 0) break;
+    GmailApp.moveThreadsToTrash(threads);
+    moved += threads.length;
+  }
+  console.log("moved to trash " + moved);
 }
