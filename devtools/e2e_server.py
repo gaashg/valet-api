@@ -46,6 +46,9 @@ PEOPLE = {
     "ron": ("ron@example.org", "רון פרץ", None, "resident", "pending"),
 }
 SPOTS = ("7", "12", "15")
+# The privacy policy version the seeded people agreed to: the web app's PRIVACY_VERSION
+# (src/lib/privacy.ts). Raise both together, or every e2e login lands on /consent.
+PRIVACY_VERSION = 1
 
 
 @contextmanager
@@ -153,6 +156,9 @@ def build_app(database_url: str, web_origin: str):
                     phone="+972541234567",
                     email=email,
                     email_hash=get_email_hasher().hash(email),
+                    privacy_version=PRIVACY_VERSION,
+                    privacy_accepted_at=now,
+                    adult_confirmed_at=now,
                 )
                 db.add(profile)
                 db.add(
@@ -192,6 +198,21 @@ def build_app(database_url: str, web_origin: str):
                 "people": {key: value[0] for key, value in PEOPLE.items()},
                 "spots": {n: str(spot.id) for n, spot in spots.items()},
             }
+
+    @e2e.post("/forget-consent")
+    def forget_consent(person: str) -> None:
+        """As if this seeded person never agreed to the privacy policy (design review DR-16)."""
+        email = PEOPLE[person][0]
+        with Session(engine) as db:
+            profile = db.scalar(
+                sa.select(Profile).where(Profile.email_hash == get_email_hasher().hash(email))
+            )
+            if profile is None:
+                raise HTTPException(404)
+            profile.privacy_version = None
+            profile.privacy_accepted_at = None
+            profile.adult_confirmed_at = None
+            db.commit()
 
     @e2e.get("/email")
     def last_email(to: str) -> dict[str, str]:

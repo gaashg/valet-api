@@ -29,6 +29,7 @@ ERRORS: dict[str, str] = {
     "PROFILE_INCOMPLETE": "צריך להשלים שם וטלפון.",
     "NOT_ACTIVE_MEMBER": "החשבון עוד לא פעיל בבניין.",
     "NO_BUILDING": "החשבון לא משויך לבניין.",
+    "ADULT_REQUIRED": "המערכת מיועדת לבני 18 ומעלה.",
     "BUILDING_REQUIRED": "צריך לבחור בניין.",
     "FORBIDDEN": "אין הרשאה לפעולה הזו.",
     "INVALID_JOIN_CODE": "קוד הבניין לא נכון.",
@@ -160,6 +161,14 @@ EMAILS: dict[str, dict[str, str]] = {
     "building_message": {
         "subject": "הודעה מהוועד של {building}",
         "body": "יש הודעה חדשה מהוועד: {link}",
+    },
+    # The person's data was downloaded (DR-12), for someone without push or Telegram.
+    "data_exported": {
+        "subject": "המידע שלך הורד מהחשבון בשכנייה",
+        "body": (
+            "המידע מהחשבון שלך בשכנייה הורד עכשיו.\n\n"
+            "אם זה לא היה ביוזמתך, כדאי להחליף סיסמה ולפנות לוועד."
+        ),
     },
 }
 
@@ -302,6 +311,17 @@ NOTIFICATIONS: dict[str, dict[str, str]] = {
         "title": "שינוי בזמני השמירה",
         "body": "{building}: {retention}",
     },
+    # To the building admins: an active resident changed their name (DR-12). The names
+    # are only in the notification center (NOTIFICATIONS_IN_APP).
+    "member_renamed": {
+        "title": "שינוי שם של דייר",
+        "body": "השם החדש מופיע במסך הדיירים.",
+    },
+    # To the person: someone downloaded the data in their account (DR-12).
+    "data_exported": {
+        "title": "המידע שלך הורד מהחשבון",
+        "body": "אם זה לא היה ביוזמתך, כדאי להחליף סיסמה ולפנות לוועד.",
+    },
 }
 # The security alerts' bodies, for the last hour (DR-8). {n} is a count.
 SECURITY_ALERTS = {
@@ -326,6 +346,7 @@ NOTIFICATIONS_IN_APP = {
         "title": "{name}: זה לא אני",
         "body": "ההודעה על חנייה {spot} נשלחה לכל הדיירים בבניין.",
     },
+    "member_renamed": {"title": "שינוי שם של דייר", "body": "השם הקודם: {old}. השם החדש: {name}."},
 }
 # A stored notification that no longer renders, in the notification center.
 NOTIFICATION_UNREADABLE = {"title": "התראה", "body": "אי אפשר להציג את התוכן של ההתראה הזו."}

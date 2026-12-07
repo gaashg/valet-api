@@ -68,6 +68,11 @@ class Profile(Base):
         server_default=sa.text("'{}'::jsonb")
     )
     theme: Mapped[str] = mapped_column(sa.String(32), server_default="toy")
+    # The privacy policy version the person agreed to and when, and when they confirmed
+    # they're 18 or older (design review DR-16). Not personal: a number and two times.
+    privacy_version: Mapped[int | None]
+    privacy_accepted_at: Mapped[datetime | None]
+    adult_confirmed_at: Mapped[datetime | None]
     created_at: Mapped[datetime] = now_column()
     updated_at: Mapped[datetime] = mapped_column(
         server_default=sa.func.now(), onupdate=sa.func.now()

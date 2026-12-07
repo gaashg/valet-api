@@ -12,7 +12,7 @@ from typing import Annotated
 
 import sqlalchemy as sa
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.auth.access import CurrentCaller, DbSession
@@ -20,7 +20,9 @@ from app.auth.gotrue import GoTrueClient, get_gotrue
 from app.errors import error_responses
 from app.models import Building, Role
 from app.models.enums import MemberRole, MemberStatus, Theme
-from app.services import deletion, notifications
+from app.services import attempts, deletion, notifications, personal_data, security_events
+from app.services.members import FullName, Phone
+from app.services.personal_data import DataExport
 from app.services.spots import building_spots, spot_numbers, spots_held_by
 from app.timeslots import Now
 
@@ -54,10 +56,28 @@ class MeOut(BaseModel):
     aal: str
     memberships: list[MembershipOut]
     theme: Theme
+    # The privacy policy version agreed to, None if never; the web app asks again when
+    # its version is newer (design review DR-16). The age is asked only once.
+    privacy_version: int | None
+    adult_confirmed: bool
 
 
 class ThemeIn(BaseModel):
     theme: Theme
+
+
+class ConsentIn(BaseModel):
+    """The policy version shown, and the "18 or older" box (required the first time)."""
+
+    privacy_version: int = Field(ge=1, le=1000)
+    adult: bool
+
+
+class ProfileIn(BaseModel):
+    """What to change; a field left out keeps its value."""
+
+    full_name: FullName | None = None
+    phone: Phone | None = None
 
 
 def stored_theme(value: str | None) -> Theme:
@@ -106,6 +126,8 @@ def me(caller: CurrentCaller, db: DbSession) -> MeOut:
         aal=caller.principal.aal,
         memberships=memberships,
         theme=stored_theme(profile.theme),
+        privacy_version=profile.privacy_version,
+        adult_confirmed=profile.adult_confirmed_at is not None,
     )
 
 
@@ -115,6 +137,42 @@ def set_theme(body: ThemeIn, caller: CurrentCaller, db: DbSession) -> None:
     keeps it in a cookie, so its first page load already has the right theme."""
     caller.profile.theme = body.theme.value
     db.commit()
+
+
+@router.put("/me/consent", status_code=204, responses=error_responses(401, 422))
+def consent(body: ConsentIn, caller: CurrentCaller, db: DbSession, now: Now) -> None:
+    """Agree to the privacy policy (design review DR-16): signup step 3, and again after
+    a material change. Allowed in every status. 422 ADULT_REQUIRED if the person never
+    confirmed being 18 or older and doesn't now."""
+    personal_data.record_consent(
+        caller.profile, version=body.privacy_version, adult=body.adult, now=now
+    )
+    db.commit()
+
+
+@router.patch("/me", status_code=204, responses=error_responses(401, 422))
+def update_me(body: ProfileIn, caller: CurrentCaller, db: DbSession, now: Now) -> None:
+    """Change my name or phone (design review DR-12). Allowed in every status. A name
+    change tells the admins of each building where I'm active."""
+    personal_data.update_profile(
+        db, caller.profile, full_name=body.full_name, phone=body.phone, now=now
+    )
+    db.commit()
+    notifications.send_pending(db, now)
+
+
+@router.get("/me/export", response_model=DataExport, responses=error_responses(401, 429))
+def export_me(caller: CurrentCaller, db: DbSession, now: Now) -> DataExport:
+    """Download my data (design review DR-12, design 6.6): what the system keeps about me,
+    as JSON. Three a day. Each one is a security event, and I'm told on my channels, so
+    someone who didn't ask for it notices."""
+    attempts.take(db, [(attempts.EXPORT_USER, attempts.user_key(caller.user_id))], now)
+    data = personal_data.export(db, caller.profile, now)
+    security_events.record(db, security_events.DATA_EXPORT, now, user_id=caller.user_id)
+    notifications.notify(db, caller.user_id, "data_exported", {}, building_id=None, now=now)
+    db.commit()
+    notifications.send_pending(db, now)
+    return data
 
 
 @router.delete("/me", status_code=204, responses=error_responses(401, 403, 409, 503))

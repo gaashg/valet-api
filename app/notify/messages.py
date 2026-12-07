@@ -100,6 +100,9 @@ KINDS: dict[str, Kind] = {
     "tick_failed": Kind(url="/system", urgent=True),
     "retention_changed": Kind(url="/system"),
     "security_alert": Kind(url="/system", urgent=True),
+    # Design review DR-12.
+    "member_renamed": Kind(url="/admin/members"),
+    "data_exported": Kind(url="/settings", urgent=True, email_fallback="data_exported"),
 }
 
 # Content keys that hold a moment, shown as a time ("18:30").
