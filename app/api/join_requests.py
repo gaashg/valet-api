@@ -24,6 +24,7 @@ from app.api.join import BuildingPreviewOut, JoinCode, JoinCodeIn
 from app.auth.access import DbSession
 from app.errors import ApiError, error_responses
 from app.mail.sender import Mailer, get_mailer
+from app.privacy import agreed_version
 from app.services import attempts, join_requests, members, notifications
 from app.services.accounts import clean_email
 from app.services.members import MAX_SPOTS_PER_REQUEST, Contact
@@ -43,7 +44,8 @@ class JoinRequestIn(Contact):
     join_code: str = JoinCode
     # Spot numbers from the list, or empty for "I have no parking spot".
     spots: list[str] = Field(default_factory=list, max_length=MAX_SPOTS_PER_REQUEST)
-    privacy_version: int = Field(ge=1, le=1000)
+    # The policy version shown, if known; the server records its own (open issue 29).
+    privacy_version: int | None = Field(default=None, ge=1, le=1000)
     adult: bool
 
 
@@ -105,7 +107,7 @@ def submit(body: JoinRequestIn, request: Request, db: DbSession, now: Now) -> Jo
         join_code=body.join_code,
         numbers=body.spots,
         contact=body,
-        consent=join_requests.Consent(body.privacy_version, body.adult),
+        consent=join_requests.Consent(agreed_version(body.privacy_version), body.adult),
         address=address_key(request),
         now=now,
     )

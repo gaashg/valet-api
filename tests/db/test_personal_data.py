@@ -18,9 +18,11 @@ import sqlalchemy as sa
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
+from app import privacy
 from app.models import AuditLog, Availability, Building, Profile, SecurityEvent, Spot
 from app.models.enums import MemberRole, MemberStatus
 from app.notify.messages import render
+from app.privacy import PRIVACY_VERSION
 from app.timeslots import Interval
 from tests.auth_helpers import bearer
 from tests.db.conftest import Clock, make_member, make_profile
@@ -197,16 +199,23 @@ def test_three_exports_a_day_each_one_noticed(
 # --- PUT /api/me/consent (design review DR-16) --------------------------------------------
 
 
-def consent(client: TestClient, user: Profile, version: int, adult: bool):
-    body = {"privacy_version": version, "adult": adult}
+def consent(client: TestClient, user: Profile, version: int | None, adult: bool):
+    body = {"adult": adult} | ({} if version is None else {"privacy_version": version})
     return client.put("/api/me/consent", json=body, headers=bearer(user.user_id))
+
+
+def never_agreed(db: Session, profile: Profile) -> None:
+    profile.privacy_version = None
+    db.commit()
 
 
 def test_the_consent_is_recorded_with_its_version_and_time(
     client: TestClient, db: Session, clock: Clock, resident: Profile
 ) -> None:
+    never_agreed(db, resident)
     me = client.get("/api/me", headers=bearer(resident.user_id)).json()
     assert (me["privacy_version"], me["adult_confirmed"]) == (None, False)
+    assert me["privacy_current"] == PRIVACY_VERSION == 1
 
     assert consent(client, resident, 1, adult=True).status_code == 204
     me = client.get("/api/me", headers=bearer(resident.user_id)).json()
@@ -222,8 +231,13 @@ def test_the_consent_is_recorded_with_its_version_and_time(
 
 
 def test_the_age_is_required_the_first_time_only(
-    client: TestClient, db: Session, clock: Clock, resident: Profile
+    client: TestClient,
+    db: Session,
+    clock: Clock,
+    resident: Profile,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    never_agreed(db, resident)
     answer = consent(client, resident, 1, adult=False)
     assert answer.status_code == 422
     assert answer.json()["code"] == "ADULT_REQUIRED"
@@ -234,6 +248,7 @@ def test_the_age_is_required_the_first_time_only(
     first = clock.now
     clock.now += timedelta(minutes=30)
     # A newer policy: the age stays as it was confirmed.
+    monkeypatch.setattr(privacy, "PRIVACY_VERSION", 2)
     assert consent(client, resident, 2, adult=False).status_code == 204
     db.expire_all()
     stored = db.get_one(Profile, resident.user_id)
@@ -242,16 +257,76 @@ def test_the_age_is_required_the_first_time_only(
     assert stored.privacy_accepted_at.astimezone(UTC) == clock.now
 
 
-def test_an_older_version_agreed_late_changes_nothing(
-    client: TestClient, db: Session, clock: Clock, resident: Profile
+def test_a_screen_that_showed_another_version_is_refused(
+    client: TestClient,
+    db: Session,
+    clock: Clock,
+    resident: Profile,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    assert consent(client, resident, 2, adult=True).status_code == 204
-    agreed = clock.now
-    clock.now += timedelta(minutes=5)
-    assert consent(client, resident, 1, adult=True).status_code == 204
+    """The server holds the version (open issue 29). An app older than the server showed
+    an older text: agreeing to it is refused, and nothing changes."""
+    monkeypatch.setattr(privacy, "PRIVACY_VERSION", 2)
+    for shown in (1, 3):
+        answer = consent(client, resident, shown, adult=True)
+        assert (answer.status_code, answer.json()["code"]) == (409, "PRIVACY_CHANGED")
+    db.expire_all()
+    assert db.get_one(Profile, resident.user_id).privacy_version == 1
+
+    # With no version sent, the server records its own.
+    assert consent(client, resident, None, adult=True).status_code == 204
     db.expire_all()
     stored = db.get_one(Profile, resident.user_id)
-    assert (stored.privacy_version, stored.privacy_accepted_at.astimezone(UTC)) == (2, agreed)
+    assert (stored.privacy_version, stored.privacy_accepted_at.astimezone(UTC)) == (2, clock.now)
+
+
+def test_a_member_is_refused_until_they_agree_to_the_current_policy(
+    client: TestClient,
+    db: Session,
+    clock: Clock,
+    building: Building,
+    resident: Profile,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Open issue 29 (design review DR-16): a new policy binds before more of a member's
+    data is used. Reading the profile, agreeing, the export and the building code check
+    (signup asks for consent in the step after it) stay open, as do logout, the other auth
+    routes and deleting the account, which take no consented caller."""
+    make_member(db, building, resident)
+    admin = make_profile(db, "avi@example.org", "אבי מזרחי")
+    make_member(db, building, admin, role=MemberRole.BUILDING_ADMIN)
+    system = make_profile(db, "sys@example.org", "מנהלת מערכת")
+    system.is_system_admin = True
+    db.commit()
+    monkeypatch.setattr(privacy, "PRIVACY_VERSION", 2)
+
+    me = client.get("/api/me", headers=bearer(resident.user_id)).json()
+    assert (me["privacy_version"], me["privacy_current"]) == (1, 2)
+    refused = [
+        (resident, "GET", "/api/bookings", None),
+        (resident, "GET", "/api/notifications", None),
+        (resident, "PUT", "/api/me/theme", {"theme": "toy"}),
+        (resident, "PATCH", "/api/me", {"full_name": "דנה לוי"}),
+        (resident, "POST", "/api/join", {"join_code": building.join_code, "spots": []}),
+        (admin, "GET", "/api/admin/dashboard", None),
+        (system, "GET", "/api/system/settings", None),
+    ]
+    for who, method, path, body in refused:
+        answer = client.request(method, path, json=body, headers=bearer(who.user_id, aal="aal2"))
+        assert (answer.status_code, answer.json()["code"]) == (403, "CONSENT_REQUIRED"), path
+
+    headers = bearer(resident.user_id)
+    assert client.get("/api/me/export", headers=headers).status_code == 200
+    check = client.post("/api/join/check", json={"join_code": building.join_code}, headers=headers)
+    assert check.status_code == 200
+
+    for who in (resident, admin, system):
+        assert consent(client, who, 2, adult=True).status_code == 204
+    for who, method, path, body in refused:
+        if path == "/api/join":
+            continue  # already a member: a different answer, not this rule's
+        answer = client.request(method, path, json=body, headers=bearer(who.user_id, aal="aal2"))
+        assert answer.status_code in (200, 204), (path, answer.text)
 
 
 @pytest.mark.parametrize("version", [0, -1, 1001])

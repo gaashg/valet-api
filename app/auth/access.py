@@ -12,7 +12,10 @@
 Each route declares the weakest dependency it can work with:
 
 - ``get_principal``: a valid Supabase access token. For auth routes only.
-- ``get_caller``: a token and a profile. For the caller's own data (``/api/me``).
+- ``get_caller``: a token and a profile. Only for what a person may do before agreeing
+  to the current privacy policy: read ``/api/me``, agree, export, delete, change password.
+- ``get_consented_caller``: a caller who agreed to the current privacy policy (open issue
+  29). The caller's own settings and notifications, and joining a building.
 - ``get_membership``: the caller's membership in one building, in any status but "left".
 - ``require_active_member``: an active member. Everything a resident does.
 - ``require_building_admin``: an active building admin who passed two-factor login.
@@ -31,6 +34,7 @@ from fastapi import Depends, Header, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 
+from app import privacy
 from app.auth.tokens import InvalidToken, KeysUnavailable, Principal, TokenVerifier
 from app.auth.tokens import get_token_verifier as get_token_verifier
 from app.db.session import get_session
@@ -104,6 +108,19 @@ def get_caller(principal: CurrentPrincipal, db: DbSession) -> Caller:
 CurrentCaller = Annotated[Caller, Depends(get_caller)]
 
 
+def get_consented_caller(caller: CurrentCaller) -> Caller:
+    """Refuses a person who hasn't agreed to the current privacy policy (design review
+    DR-16, open issue 29), so a new version binds before any more of their data is used.
+    The web app sends them to /consent."""
+    version = caller.profile.privacy_version
+    if version is None or version < privacy.PRIVACY_VERSION:
+        raise ApiError(403, "CONSENT_REQUIRED")
+    return caller
+
+
+ConsentedCaller = Annotated[Caller, Depends(get_consented_caller)]
+
+
 @dataclass(frozen=True)
 class Membership:
     caller: Caller
@@ -121,7 +138,7 @@ class Membership:
 
 def get_membership(
     request: Request,
-    caller: CurrentCaller,
+    caller: ConsentedCaller,
     db: DbSession,
     x_building_id: Annotated[
         uuid.UUID | None, Header(description="Needed only with 2+ buildings")
@@ -166,7 +183,7 @@ def require_building_admin(member: ActiveMember) -> Membership:
 BuildingAdmin = Annotated[Membership, Depends(require_building_admin)]
 
 
-def require_system_admin(caller: CurrentCaller) -> Caller:
+def require_system_admin(caller: ConsentedCaller) -> Caller:
     if not caller.profile.is_system_admin:
         raise ApiError(403, "FORBIDDEN")
     if not caller.principal.has_mfa:

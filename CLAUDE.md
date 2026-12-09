@@ -23,7 +23,7 @@ All commands run from this folder, through uv.
 
 - Ask before adding any dependency: every download needs approval.
 - Never run a migration against production without asking.
-- The web app's end-to-end tests start this API through `devtools/e2e_server.py`. A change to the seed or the fakes there can break them: run `npm run e2e` in `../parking-web`. Its `PRIVACY_VERSION` follows the web app's (`src/lib/privacy.ts`).
+- The web app's end-to-end tests start this API through `devtools/e2e_server.py`. A change to the seed or the fakes there can break them: run `npm run e2e` in `../parking-web`. Its people agreed to the current `PRIVACY_VERSION` (`app/privacy.py`).
 
 ## Layout
 
@@ -38,6 +38,8 @@ app/
                    (end-all-sessions, ../docs/incident-procedure.md), and
                    list-deletions and reapply-deletions for a restore (ops/backup.md)
   strings.py       every Hebrew UI string: errors, emails, notifications, bot replies
+  privacy.py       PRIVACY_VERSION: the privacy policy version every member must have
+                   agreed to (open issue 29). Raise it after the web app's new text is live
   text.py          cut_text: shortens text without splitting a letter from its marks,
                    an emoji sequence or a flag
   storage.py       Supabase Storage client for floor plans (private bucket, signed links)
@@ -132,7 +134,7 @@ Spot residents: each entry of `spots.assigned_residents` is `{"user": <id>, "sin
   - The column name ends in `_enc`.
   - A context never changes once data exists, because existing values would no longer decrypt.
 - **Times.** Times are `tstzrange` in UTC, half-open `[start, end)`, and rounded to 10 minutes. They are shown in `Asia/Jerusalem`. Read "now" through the `Now` dependency (`app/timeslots.py`), never `datetime.now()`, so tests can move the clock (the `clock` fixture in `tests/db/conftest.py`).
-- **Permissions.** Every route takes the weakest dependency from `app/auth/access.py` that fits: `CurrentCaller`, `ActiveMember`, `BuildingAdmin` or `SystemAdmin`. Status and role come from the database on every request.
+- **Permissions.** Every route takes the weakest dependency from `app/auth/access.py` that fits: `CurrentCaller`, `ConsentedCaller`, `ActiveMember`, `BuildingAdmin` or `SystemAdmin`. `CurrentCaller` is only for what stays open before a person agrees to the current privacy policy (reading `/api/me`, agreeing, the export, deleting the account, the auth routes, the building code check); everything else answers `403 CONSENT_REQUIRED` until then (open issue 29). Status and role come from the database on every request.
 - **Supabase Auth.** Only `app/auth/gotrue.py` talks to it. Supabase sees only the email alias, never the real email. Routes that start from an email answer the same whether the account exists or not.
 - **Retries.** A route that creates bookings or requests takes `ClientKey` (`app/api/idempotency.py`) and stores the key's hash on the rows it makes (`client_key`). A repeat with the same `Idempotency-Key` answers with those rows. Look them up after the lock that orders the caller's calls (the role row, or the request row), so a repeat that runs alongside the first sees what the first made (web CR-4).
 - **Logging.** Never log personal data, decrypted values, tokens or keys. Error messages from `app.security` never include them.

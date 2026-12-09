@@ -18,7 +18,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.me import MembershipOut, membership_out
-from app.auth.access import Caller, CurrentCaller, DbSession
+from app.auth.access import Caller, ConsentedCaller, CurrentCaller, DbSession
 from app.errors import ApiError, error_responses
 from app.models import Building
 from app.services import attempts, members, notifications
@@ -70,7 +70,8 @@ def _counting_wrong_codes(
 def check_join_code(
     body: JoinCodeIn, caller: CurrentCaller, db: DbSession, now: Now
 ) -> BuildingPreviewOut:
-    """The building's name and spot numbers, for the "choose your spot" list."""
+    """The building's name and spot numbers, for the "choose your spot" list. Open before
+    the privacy policy is agreed to: signup asks for that in the step after this one."""
     with _counting_wrong_codes(db, caller, now):
         building = members.find_building(db, body.join_code)
     active = [spot for spot in building_spots(db, building.id) if spot.is_active]
@@ -85,7 +86,7 @@ def check_join_code(
     response_model=MembershipOut,
     responses=error_responses(400, 401, 409, 429),
 )
-def join_building(body: JoinIn, caller: CurrentCaller, db: DbSession, now: Now) -> MembershipOut:
+def join_building(body: JoinIn, caller: ConsentedCaller, db: DbSession, now: Now) -> MembershipOut:
     """Join with the building code. The membership waits for the admin's approval."""
     with _counting_wrong_codes(db, caller, now):
         role, building = members.join(db, caller.profile, body.join_code, body.spots, body, now)
@@ -114,7 +115,7 @@ def check_invite(body: InviteTokenIn, db: DbSession, now: Now) -> BuildingPrevie
     responses=error_responses(400, 401, 403, 409),
 )
 def accept_invite(
-    body: AcceptInviteIn, caller: CurrentCaller, db: DbSession, now: Now
+    body: AcceptInviteIn, caller: ConsentedCaller, db: DbSession, now: Now
 ) -> MembershipOut:
     """Join through an invite: active at once, with the invite's spots. With a "replace"
     invite, the spots' previous residents leave, and the people affected are told."""

@@ -40,6 +40,7 @@ from app.db.session import create_db_engine, get_session
 from app.main import create_app
 from app.models import Base, Building, Profile, RateHit, Role, Spot
 from app.models.enums import MemberRole, MemberStatus
+from app.privacy import PRIVACY_VERSION
 from app.security.runtime import get_email_hasher
 from app.timeslots import get_now
 from devtools.portable_pg import PortableServer, find_bin_dir, free_port
@@ -146,12 +147,14 @@ def emails_counted(
 
 
 def make_profile(db: Session, email: str, name: str = "דנה כהן") -> Profile:
+    """A person who agreed to the current privacy policy (open issue 29)."""
     profile = Profile(
         user_id=uuid.uuid4(),
         full_name=name,
         phone="+972541234567",
         email=email,
         email_hash=get_email_hasher().hash(email),
+        privacy_version=PRIVACY_VERSION,
     )
     db.add(profile)
     db.commit()

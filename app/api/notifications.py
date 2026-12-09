@@ -22,7 +22,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from fastapi import APIRouter
 from pydantic import AfterValidator, BaseModel, Field
 
-from app.auth.access import CurrentCaller, DbSession
+from app.auth.access import ConsentedCaller, DbSession
 from app.errors import ApiError, error_responses
 from app.models.building import HOUR_MINUTE
 from app.models.enums import NotificationChannel
@@ -74,7 +74,7 @@ class ReadIn(BaseModel):
 
 
 @router.get("", response_model=NotificationsOut, responses=error_responses(401))
-def list_notifications(caller: CurrentCaller, db: DbSession, now: Now) -> NotificationsOut:
+def list_notifications(caller: ConsentedCaller, db: DbSession, now: Now) -> NotificationsOut:
     """The last 14 days, newest first."""
     items = service.center(db, caller.user_id, now)
     return NotificationsOut(
@@ -95,13 +95,13 @@ def list_notifications(caller: CurrentCaller, db: DbSession, now: Now) -> Notifi
 
 
 @router.get("/unread", response_model=UnreadOut, responses=error_responses(401))
-def unread(caller: CurrentCaller, db: DbSession, now: Now) -> UnreadOut:
+def unread(caller: ConsentedCaller, db: DbSession, now: Now) -> UnreadOut:
     """For the bell's badge."""
     return UnreadOut(unread=service.unread_count(db, caller.user_id, now))
 
 
 @router.post("/read", response_model=UnreadOut, responses=error_responses(401, 422))
-def mark_read(body: ReadIn, caller: CurrentCaller, db: DbSession, now: Now) -> UnreadOut:
+def mark_read(body: ReadIn, caller: ConsentedCaller, db: DbSession, now: Now) -> UnreadOut:
     service.mark_read(db, caller.user_id, body.ids, now)
     return UnreadOut(unread=service.unread_count(db, caller.user_id, now))
 
@@ -146,7 +146,7 @@ class NotificationSettingsIn(BaseModel):
     requests_muted_today: bool | None = None
 
 
-def _settings(db: DbSession, caller: CurrentCaller, now: datetime) -> NotificationSettingsOut:
+def _settings(db: DbSession, caller: ConsentedCaller, now: datetime) -> NotificationSettingsOut:
     profile = caller.profile
     channels = channel_config.get_channels()
     prefs = service.prefs_of(profile)
@@ -173,7 +173,7 @@ def _settings(db: DbSession, caller: CurrentCaller, now: datetime) -> Notificati
 @profile_router.get(
     "/notifications", response_model=NotificationSettingsOut, responses=error_responses(401)
 )
-def get_settings(caller: CurrentCaller, db: DbSession, now: Now) -> NotificationSettingsOut:
+def get_settings(caller: ConsentedCaller, db: DbSession, now: Now) -> NotificationSettingsOut:
     return _settings(db, caller, now)
 
 
@@ -181,7 +181,7 @@ def get_settings(caller: CurrentCaller, db: DbSession, now: Now) -> Notification
     "/notifications", response_model=NotificationSettingsOut, responses=error_responses(401, 422)
 )
 def change_settings(
-    body: NotificationSettingsIn, caller: CurrentCaller, db: DbSession, now: Now
+    body: NotificationSettingsIn, caller: ConsentedCaller, db: DbSession, now: Now
 ) -> NotificationSettingsOut:
     profile = caller.profile
     if body.preferred_channel is not None:
@@ -266,7 +266,7 @@ class PushEndpointIn(BaseModel):
     responses=error_responses(401, 422, 503),
 )
 def add_push(
-    body: PushSubscriptionIn, caller: CurrentCaller, db: DbSession, now: Now
+    body: PushSubscriptionIn, caller: ConsentedCaller, db: DbSession, now: Now
 ) -> NotificationSettingsOut:
     """This device gets push notifications. Up to 10 devices per person."""
     if channel_config.get_channels().push is None:
@@ -281,7 +281,7 @@ def add_push(
     "/push/remove", response_model=NotificationSettingsOut, responses=error_responses(401, 422)
 )
 def remove_push(
-    body: PushEndpointIn, caller: CurrentCaller, db: DbSession, now: Now
+    body: PushEndpointIn, caller: ConsentedCaller, db: DbSession, now: Now
 ) -> NotificationSettingsOut:
     """This device stops getting push notifications."""
     service.remove_push_subscription(caller.profile, body.endpoint)
@@ -297,7 +297,7 @@ class TelegramLinkOut(BaseModel):
 @profile_router.post(
     "/telegram", response_model=TelegramLinkOut, responses=error_responses(401, 503)
 )
-def link_telegram(caller: CurrentCaller, db: DbSession, now: Now) -> TelegramLinkOut:
+def link_telegram(caller: ConsentedCaller, db: DbSession, now: Now) -> TelegramLinkOut:
     """A one-time link to the bot, valid for 10 minutes (design 10.4)."""
     bot = channel_config.get_channels().telegram
     if bot is None:
@@ -310,7 +310,7 @@ def link_telegram(caller: CurrentCaller, db: DbSession, now: Now) -> TelegramLin
 @profile_router.delete(
     "/telegram", response_model=NotificationSettingsOut, responses=error_responses(401)
 )
-def unlink_telegram(caller: CurrentCaller, db: DbSession, now: Now) -> NotificationSettingsOut:
+def unlink_telegram(caller: ConsentedCaller, db: DbSession, now: Now) -> NotificationSettingsOut:
     profile = caller.profile
     profile.telegram_chat_id = None
     profile.telegram_link_hash = None
@@ -329,7 +329,7 @@ class TestOut(BaseModel):
 @profile_router.post(
     "/notifications/test", response_model=TestOut, responses=error_responses(401, 429)
 )
-def send_test(caller: CurrentCaller, db: DbSession, now: Now) -> TestOut:
+def send_test(caller: ConsentedCaller, db: DbSession, now: Now) -> TestOut:
     """A test notification to every connected channel. One a minute."""
     outcome = service.send_test(db, caller.profile, now)
     if outcome is None:

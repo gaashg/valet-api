@@ -47,9 +47,6 @@ PEOPLE = {
     "ron": ("ron@example.org", "רון פרץ", None, "resident", "pending"),
 }
 SPOTS = ("7", "12", "15")
-# The privacy policy version the seeded people agreed to: the web app's PRIVACY_VERSION
-# (src/lib/privacy.ts). Raise both together, or every e2e login lands on /consent.
-PRIVACY_VERSION = 1
 
 
 @contextmanager
@@ -101,6 +98,9 @@ def build_app(database_url: str, web_origin: str):
     from app.main import create_app
     from app.models import Base, Building, Profile, Role, Spot
     from app.models.enums import MemberRole, MemberStatus
+
+    # The seeded people agreed to the current privacy policy (open issue 29).
+    from app.privacy import PRIVACY_VERSION
     from app.ratelimit import ALL_REQUESTS, PASS_FAILURES, PASS_REQUESTS
     from app.security.runtime import get_email_hasher
     from app.services import availability

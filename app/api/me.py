@@ -15,7 +15,8 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from app.auth.access import CurrentCaller, DbSession
+from app import privacy
+from app.auth.access import ConsentedCaller, CurrentCaller, DbSession
 from app.auth.gotrue import GoTrueClient, get_gotrue
 from app.errors import error_responses
 from app.models import Building, Role
@@ -56,9 +57,11 @@ class MeOut(BaseModel):
     aal: str
     memberships: list[MembershipOut]
     theme: Theme
-    # The privacy policy version agreed to, None if never; the web app asks again when
-    # its version is newer (design review DR-16). The age is asked only once.
+    # The privacy policy version agreed to, None if never, and the current one: while
+    # the first is older, the web app asks again, and other routes answer 403
+    # CONSENT_REQUIRED (design review DR-16, open issue 29). The age is asked only once.
     privacy_version: int | None
+    privacy_current: int
     adult_confirmed: bool
 
 
@@ -67,9 +70,10 @@ class ThemeIn(BaseModel):
 
 
 class ConsentIn(BaseModel):
-    """The policy version shown, and the "18 or older" box (required the first time)."""
+    """The "18 or older" box (required the first time), and the policy version shown,
+    if known. The server records its own current version."""
 
-    privacy_version: int = Field(ge=1, le=1000)
+    privacy_version: int | None = Field(default=None, ge=1, le=1000)
     adult: bool
 
 
@@ -127,33 +131,36 @@ def me(caller: CurrentCaller, db: DbSession) -> MeOut:
         memberships=memberships,
         theme=stored_theme(profile.theme),
         privacy_version=profile.privacy_version,
+        privacy_current=privacy.PRIVACY_VERSION,
         adult_confirmed=profile.adult_confirmed_at is not None,
     )
 
 
 @router.put("/me/theme", status_code=204, responses=error_responses(401, 422))
-def set_theme(body: ThemeIn, caller: CurrentCaller, db: DbSession) -> None:
-    """Save my design theme (design 11.3). Allowed in every status. The web app also
+def set_theme(body: ThemeIn, caller: ConsentedCaller, db: DbSession) -> None:
+    """Save my design theme (design 11.3). Allowed in every status, once the privacy
+    policy is agreed to. The web app also
     keeps it in a cookie, so its first page load already has the right theme."""
     caller.profile.theme = body.theme.value
     db.commit()
 
 
-@router.put("/me/consent", status_code=204, responses=error_responses(401, 422))
+@router.put("/me/consent", status_code=204, responses=error_responses(401, 409, 422))
 def consent(body: ConsentIn, caller: CurrentCaller, db: DbSession, now: Now) -> None:
     """Agree to the privacy policy (design review DR-16): signup step 3, and again after
     a material change. Allowed in every status. 422 ADULT_REQUIRED if the person never
-    confirmed being 18 or older and doesn't now."""
-    personal_data.record_consent(
-        caller.profile, version=body.privacy_version, adult=body.adult, now=now
-    )
+    confirmed being 18 or older and doesn't now; 409 PRIVACY_CHANGED if the screen showed
+    an older version."""
+    version = privacy.agreed_version(body.privacy_version)
+    personal_data.record_consent(caller.profile, version=version, adult=body.adult, now=now)
     db.commit()
 
 
 @router.patch("/me", status_code=204, responses=error_responses(401, 422))
-def update_me(body: ProfileIn, caller: CurrentCaller, db: DbSession, now: Now) -> None:
-    """Change my name or phone (design review DR-12). Allowed in every status. A name
-    change tells the admins of each building where I'm active."""
+def update_me(body: ProfileIn, caller: ConsentedCaller, db: DbSession, now: Now) -> None:
+    """Change my name or phone (design review DR-12). Allowed in every status, once the
+    privacy policy is agreed to. A name change tells the admins of each building where I'm
+    active."""
     personal_data.update_profile(
         db, caller.profile, full_name=body.full_name, phone=body.phone, now=now
     )
