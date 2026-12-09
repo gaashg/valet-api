@@ -363,6 +363,7 @@ def vacate(
 def end_now(db: Session, booking: Booking, spot: Spot, actor: BookingActor, now: datetime) -> None:
     """End a running booking now, for "פיניתי" by the booker or a guest. No commit."""
     period = Interval.of(booking.period)
+    overstayed = booking.status == BookingStatus.OVERSTAY
     booking.status = BookingStatus.COMPLETED
     booking.vacated_by = actor
     booking.vacated_at = now
@@ -370,6 +371,8 @@ def end_now(db: Session, booking: Booking, spot: Spot, actor: BookingActor, now:
         end = max(ceil_slot(now), period.start + SLOT)
         booking.period = Interval(period.start, end).as_range()
     notifications.notify_spot_vacated(db, booking, spot, now)
+    if overstayed:
+        notifications.notify_next_free(db, booking, spot, now)
 
 
 def extend(

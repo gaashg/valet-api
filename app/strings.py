@@ -209,6 +209,13 @@ EMAILS: dict[str, dict[str, str]] = {
 # Shown in authenticator apps next to the two-factor code.
 APP_NAME = "שכנייה"
 
+# The last sentence of an overstay's repeat when the spot's next booking starts within 2
+# hours ("soon"), and from 30 minutes before it ("now"). The owner's words (open issue 1).
+OVERSTAY_NEXT = {
+    "soon": "ישנה הזמנה נוספת שמתחילה בקרוב עבור חנייה זו. נבקש לפנות את החנייה בהקדם.",
+    "now": "ישנה הזמנה נוספת שמתחילה בקרוב עבור חנייה זו. נבקש לפנות את החנייה מיד.",
+}
+
 # Notifications (design 10.2). Lock-screen safe: no phones, emails or car plates, and
 # no names. {spot} is a spot number, {when} a period such as "היום 13:00–17:00", {time}
 # an hour such as "17:00", {building} the building's name.
@@ -246,17 +253,31 @@ NOTIFICATIONS: dict[str, dict[str, str]] = {
         "body": "ההתראות מגיעות לכאן.",
     },
     # Module 6: the end of a booking (design 7.7, 8.3).
+    # At the end, and every 15 minutes while it overstays (open issue 1). {tail} is
+    # "tail", or OVERSTAY_NEXT when the spot's next booking starts soon.
     "booking_ended": {
         "title": "הזמן בחנייה {spot} נגמר",
-        "body": 'ההזמנה הסתיימה ב-{time}. אם כבר יצאת מהחנייה, אפשר לסמן "פיניתי".',
+        "body": "ההזמנה הסתיימה ב-{time}. {tail}",
+        "tail": 'אם כבר יצאת מהחנייה, אפשר לסמן "פיניתי".',
     },
     "guest_ended": {
         "title": "הזמן של האורח בחנייה {spot} נגמר",
-        "body": "ההזמנה הסתיימה ב-{time}. כדאי לבקש מהאורח לפנות את החנייה.",
+        "body": "ההזמנה הסתיימה ב-{time}. {tail}",
+        "tail": "כדאי לבקש מהאורח לפנות את החנייה.",
     },
+    # To the spot's holders, once (open issue 1).
+    "spot_overstay": {
+        "title": "חנייה {spot} עדיין תפוסה אחרי סוף ההזמנה",
+        "body": 'ההזמנה הסתיימה ב-{time}, ועוד לא סומן "פיניתי".',
+    },
+    # To the next booker: once while it overstays, and on "פיניתי" (open issue 1).
     "next_booking_at_risk": {
-        "title": "ייתכן שחנייה {spot} עדיין תפוסה",
-        "body": 'ההזמנה הקודמת הסתיימה ב-{ended} ועוד לא סומן "פיניתי". ההזמנה שלך: {when}.',
+        "title": "החנייה שהזמנת עדיין תפוסה עקב הזמנה קודמת",
+        "body": 'חנייה {spot}, {when}. ההזמנה הקודמת הסתיימה ב-{ended}, ועוד לא סומן "פיניתי".',
+    },
+    "next_booking_free": {
+        "title": "החנייה שהזמנת פנויה",
+        "body": "חנייה {spot}, {when}.",
     },
     "spot_vacated": {
         "title": "חנייה {spot} התפנתה",

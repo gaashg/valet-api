@@ -18,10 +18,16 @@ again before its new end, and a second tick sends nothing.
    and the owner's contact.
 2. At the end, without "פיניתי": a second reminder.
 3. After the grace period (``overstay_grace_minutes``, 10 by default): the booking is
-   marked ``overstay``. The admin's dashboard counts it, and whoever booked the spot
-   next hears early, if that booking starts soon.
-4. An overstay nobody closed is closed by the system after half a day, so it doesn't
-   stay on the booker's home screen and the admin's dashboard for ever.
+   marked ``overstay``. The admin's dashboard counts it, and the spot's holders hear
+   once (open issue 1).
+4. While it overstays, the booker hears every 15 minutes from the end, with what the
+   next booking of the spot needs: "soon" when it starts within 2 hours, "now" from 30
+   minutes before it. The next booker hears once that the spot is still taken, when
+   the overstay starts or their booking comes within 2 hours, whichever is later; and
+   "פיניתי" tells them it is free (``notifications.notify_next_free``).
+5. An overstay nobody closed is closed by the system after half a day, so it doesn't
+   stay on the booker's home screen and the admin's dashboard for ever. That also
+   stops the repeats.
 """
 
 import uuid
@@ -34,7 +40,7 @@ from sqlalchemy.orm import Session
 from app.models import Booking, Building, Spot
 from app.models.enums import BookingActor, BookingStatus
 from app.services.bookings import extend_limit
-from app.services.notifications import notify
+from app.services.notifications import notify, notify_spot_overstay
 from app.timeslots import Interval
 
 RUNNING = (BookingStatus.CONFIRMED, BookingStatus.ACTIVE)
@@ -42,8 +48,13 @@ RUNNING = (BookingStatus.CONFIRMED, BookingStatus.ACTIVE)
 MAX_LEAD = timedelta(minutes=120)
 # The message at the end is not sent once it is this late: the tick was down.
 ENDED_LATE = timedelta(minutes=30)
-# The next booker hears about an overstay once their booking starts within this.
+# The next booker hears about an overstay once their booking starts within this, and
+# the overstaying booker is asked to leave "soon" (open issue 1).
 NEXT_WARNING = timedelta(hours=2)
+# From this long before the next booking, the overstaying booker is asked to leave now.
+NEXT_NOW = timedelta(minutes=30)
+# The overstaying booker hears again this often, counted from the end.
+OVERSTAY_REPEAT = timedelta(minutes=15)
 CLOSE_OVERSTAY_AFTER = timedelta(hours=12)
 
 
@@ -170,16 +181,85 @@ def mark_overstays(db: Session, now: datetime) -> int:
             .values(status=BookingStatus.OVERSTAY)
             .execution_options(synchronize_session=False)
         )
+        if result.rowcount:
+            _tell_holders(db, booking_id, now)
         marked += result.rowcount
     db.commit()
     return marked
 
 
+def _tell_holders(db: Session, booking_id: uuid.UUID, now: datetime) -> None:
+    """Once, as the booking turns overstay: no dedupe key, since the key may not name
+    a person, and the UPDATE above already happens once (DR-10)."""
+    booking = db.get_one(Booking, booking_id)
+    notify_spot_overstay(db, booking, db.get_one(Spot, booking.spot_id), now)
+
+
+def _following(db: Session, overstay: Booking, now: datetime) -> Booking | None:
+    """The spot's next booking by someone else, if it starts within ``NEXT_WARNING``."""
+    ended = Interval.of(overstay.period).end
+    following = db.scalar(
+        sa.select(Booking)
+        .where(
+            Booking.spot_id == overstay.spot_id,
+            Booking.status.in_(RUNNING),
+            Booking.user_id.is_not(None),
+            sa.func.lower(Booking.period) >= ended,
+            sa.func.lower(Booking.period) < now + NEXT_WARNING,
+            sa.func.upper(Booking.period) > now,
+        )
+        .order_by(sa.func.lower(Booking.period))
+        .limit(1)
+    )
+    if following is None or following.user_id == overstay.user_id:
+        return None
+    return following
+
+
+def remind_overstays(db: Session, now: datetime) -> int:
+    """Open issue 1: the overstaying booker (for a guest, the resident who booked) hears
+    every 15 minutes from the end, until "פיניתי", an extension or the 12-hour close.
+
+    Only the current repeat is sent, so a tick that was down doesn't send a burst.
+    """
+    overstays = db.execute(
+        sa.select(Booking, Spot)
+        .join(Spot, Spot.id == Booking.spot_id)
+        .where(Booking.status == BookingStatus.OVERSTAY, Booking.user_id.is_not(None))
+    ).all()
+    buildings = _Buildings(db)
+    sent = 0
+    for booking, spot in overstays:
+        period = Interval.of(booking.period)
+        repeat = (now - period.end) // OVERSTAY_REPEAT
+        if repeat < 1:  # the message at the end was the first
+            continue
+        content = _content(db, buildings(booking.building_id), booking, spot, now)
+        following = _following(db, booking, now)
+        if following is not None:
+            starts = Interval.of(following.period).start
+            content["next"] = "now" if starts - now <= NEXT_NOW else "soon"
+        row = notify(
+            db,
+            booking.user_id,
+            "guest_ended" if booking.for_guest else "booking_ended",
+            content,
+            building_id=booking.building_id,
+            now=now,
+            dedupe_key=f"overstay:{booking.id}:{period.end.isoformat()}:{repeat}",
+        )
+        sent += row is not None
+    db.commit()
+    return sent
+
+
 def warn_next_bookers(db: Session, now: datetime) -> int:
-    """Design 7.7 item 3: the next booking of an overstaying spot hears early.
+    """Design 7.7 item 3: the next booking of an overstaying spot hears that it is still
+    taken (open issue 1).
 
     Checked every tick while the overstay lasts, so a later booking hears once its
-    start is near.
+    start is near. The key names both bookings: "פיניתי" finds it, and tells the same
+    people the spot is free (``notifications.notify_next_free``).
     """
     overstays = db.execute(
         sa.select(Booking, Spot)
@@ -189,20 +269,8 @@ def warn_next_bookers(db: Session, now: datetime) -> int:
     sent = 0
     for overstay, spot in overstays:
         ended = Interval.of(overstay.period).end
-        following = db.scalar(
-            sa.select(Booking)
-            .where(
-                Booking.spot_id == overstay.spot_id,
-                Booking.status.in_(RUNNING),
-                Booking.user_id.is_not(None),
-                sa.func.lower(Booking.period) >= ended,
-                sa.func.lower(Booking.period) < now + NEXT_WARNING,
-                sa.func.upper(Booking.period) > now,
-            )
-            .order_by(sa.func.lower(Booking.period))
-            .limit(1)
-        )
-        if following is None or following.user_id == overstay.user_id:
+        following = _following(db, overstay, now)
+        if following is None:
             continue
         period = Interval.of(following.period)
         row = notify(

@@ -29,6 +29,7 @@ from app.strings import (
     NOTIFICATIONS,
     NOTIFICATIONS_IN_APP,
     ONE_SPOT,
+    OVERSTAY_NEXT,
     PROGRESS,
     RETENTION_FIELDS,
     SECURITY_ALERTS,
@@ -81,6 +82,9 @@ KINDS: dict[str, Kind] = {
     "booking_ended": Kind(url="/", urgent=True, actions=BOOKING_ACTIONS),
     "guest_ended": Kind(url="/history", urgent=True, actions=GUEST_ACTIONS),
     "next_booking_at_risk": Kind(url="/history", urgent=True),
+    # Open issue 1: the spot's holders, once an overstay starts; the next booker on "פיניתי".
+    "spot_overstay": Kind(url="/my-spot"),
+    "next_booking_free": Kind(url="/history", urgent=True),
     "spot_vacated": Kind(url="/my-spot"),
     "spot_occupied": Kind(url=_REPORT, urgent=True, actions=REPORT_ACTIONS),
     "spot_occupied_all": Kind(url=_REPORT, urgent=True, actions=REPORT_ACTIONS),
@@ -198,6 +202,8 @@ def render(
     if "alert" in content:
         values["alert"] = SECURITY_ALERTS[content["alert"]].format(n=content.get("n", ""))
     template = (in_app and NOTIFICATIONS_IN_APP.get(kind)) or NOTIFICATIONS[kind]
+    # The end of a booking: its usual last sentence, or what the next booking needs.
+    values["tail"] = OVERSTAY_NEXT.get(content.get("next", ""), template.get("tail", ""))
     spec = KINDS[kind]
     actions = []
     for key, url in spec.actions:

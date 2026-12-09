@@ -168,6 +168,7 @@ TICK_JOBS: list[tuple[str, Job]] = [
     ("reminders", lambda db, now, _: ending.remind_ending(db, now)),
     ("ended", lambda db, now, _: ending.remind_ended(db, now)),
     ("overstays", lambda db, now, _: ending.mark_overstays(db, now)),
+    ("overstay_reminders", lambda db, now, _: ending.remind_overstays(db, now)),
     ("next_warned", lambda db, now, _: ending.warn_next_bookers(db, now)),
     ("overstays_closed", lambda db, now, _: ending.close_old_overstays(db, now)),
     ("reports_expired", lambda db, now, _: occupied.expire_reports(db, now)),

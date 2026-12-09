@@ -41,7 +41,7 @@ from app.config import get_settings
 from app.mail.sender import batch as mail_batch
 from app.mail.templates import render as render_email
 from app.models import Booking, Building, Notification, Profile, Role, Spot
-from app.models.enums import MemberRole, MemberStatus, NotificationChannel
+from app.models.enums import BookingStatus, MemberRole, MemberStatus, NotificationChannel
 from app.notify import channels as channel_config
 from app.notify.messages import KINDS, Message, render, unreadable
 from app.notify.telegram import Button, TelegramBot, TelegramResult
@@ -205,6 +205,55 @@ def notify_spot_vacated(db: Session, booking: Booking, spot: Spot, now: datetime
                 building_id=booking.building_id,
                 now=now,
             )
+
+
+def notify_spot_overstay(db: Session, booking: Booking, spot: Spot, now: datetime) -> None:
+    """The spot's residents, once, as a booking of it turns overstay (open issue 1)."""
+    content = {"spot": spot.number, **_period(booking)}
+    for profile in _profiles(db, active_residents_of(db, spot) - {booking.user_id}):
+        notify(
+            db,
+            profile.user_id,
+            "spot_overstay",
+            content,
+            building_id=booking.building_id,
+            now=now,
+        )
+
+
+def notify_next_free(db: Session, overstay: Booking, spot: Spot, now: datetime) -> None:
+    """ "פיניתי" on an overstay: each next booker who heard the spot was still taken
+    hears it is free, while their booking hasn't ended (open issue 1).
+
+    The warning's key is ``at-risk:<next booking>:<overstay>`` (``ending.warn_next_bookers``).
+    """
+    keys = db.scalars(
+        sa.select(Notification.dedupe_key).where(
+            Notification.kind == "next_booking_at_risk",
+            Notification.dedupe_key.like(f"at-risk:%:{overstay.id}"),
+        )
+    ).all()
+    ids = [uuid.UUID(key.split(":")[1]) for key in keys if key]
+    if not ids:
+        return
+    following = db.scalars(
+        sa.select(Booking).where(
+            Booking.id.in_(ids),
+            Booking.status.in_((BookingStatus.CONFIRMED, BookingStatus.ACTIVE)),
+            Booking.user_id.is_not(None),
+            sa.func.upper(Booking.period) > now,
+        )
+    ).all()
+    for booking in following:
+        notify(
+            db,
+            booking.user_id,
+            "next_booking_free",
+            {"spot": spot.number, **_period(booking)},
+            building_id=booking.building_id,
+            now=now,
+            dedupe_key=f"free:{booking.id}:{overstay.id}",
+        )
 
 
 def notify_cancelled(
