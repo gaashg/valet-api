@@ -19,6 +19,7 @@ and must not go there.
 
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import cache
 from typing import Any, Literal
@@ -121,15 +122,24 @@ class GoTrueClient:
 
     # --- admin (secret key) ---------------------------------------------------------
 
-    def admin_create_user(self, user_id: uuid.UUID, alias: str, password: str | None) -> None:
-        """Create an unconfirmed user with our own id. Sends no email."""
-        body: dict[str, Any] = {"id": str(user_id), "email": alias, "email_confirm": False}
+    def admin_create_user(
+        self, user_id: uuid.UUID, alias: str, password: str | None, *, confirmed: bool = False
+    ) -> None:
+        """Create a user with our own id, unconfirmed unless the email was already proven
+        (an approved join request). Sends no email."""
+        body: dict[str, Any] = {"id": str(user_id), "email": alias, "email_confirm": confirmed}
         if password is not None:
             body["password"] = password
         self._call("POST", "/admin/users", json=body)
 
     def admin_delete_user(self, user_id: uuid.UUID) -> None:
         self._call("DELETE", f"/admin/users/{user_id}")
+
+    def admin_recovery_link(self, alias: str) -> str:
+        """The token hash of a new password-reset link. Supabase sends nothing: we put the
+        link in our own email (an approved join request, open issue 13)."""
+        body = self._call("POST", "/admin/generate_link", json={"type": "recovery", "email": alias})
+        return str(body["hashed_token"])
 
     def admin_set_email(self, user_id: uuid.UUID, alias: str) -> None:
         """Change the user's address (the alias) at once. The confirmation state stays
@@ -227,6 +237,12 @@ def _retry_after(response: httpx.Response) -> int | None:
 
 
 @cache
+def get_gotrue_factory() -> Callable[[], GoTrueClient]:
+    """For a route that only sometimes calls Supabase: it makes the client only then, so
+    the route works, and tests run, without Supabase's settings."""
+    return get_gotrue
+
+
 def get_gotrue() -> GoTrueClient:
     settings = get_settings()
     if settings.supabase_auth_url is None or settings.supabase_secret_key is None:

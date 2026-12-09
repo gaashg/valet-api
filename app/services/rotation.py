@@ -34,7 +34,7 @@ from sqlalchemy.orm import Session
 from app.auth.gotrue import AuthServiceError, GoTrueClient
 from app.db.base import Base
 from app.db.types import EncryptedJSON, EncryptedText
-from app.models import Profile
+from app.models import JoinRequest, Profile
 from app.security.field_crypto import DecryptionError
 from app.security.runtime import get_email_hasher, get_field_cipher
 from app.services.accounts import alias_of
@@ -182,4 +182,21 @@ def rehash_emails(db: Session, gotrue: GoTrueClient | None, *, check: bool = Fal
             report.not_in_auth += 1  # no auth user to keep in step
         db.commit()
         report.rehashed += 1
+    _rehash_requests(db, report, check=check)
     return report
+
+
+def _rehash_requests(db: Session, report: EmailReport, *, check: bool) -> None:
+    """Join requests have no Supabase user (open issue 13): only the hash moves."""
+    hasher = get_email_hasher()
+    for request in db.scalars(sa.select(JoinRequest)).all():
+        report.total += 1
+        fresh = hasher.hash(request.email)
+        if fresh == request.email_hash:
+            continue
+        report.stale += 1
+        if not check:
+            request.email_hash = fresh
+            report.rehashed += 1
+    if not check:
+        db.commit()

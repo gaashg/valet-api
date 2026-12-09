@@ -18,7 +18,6 @@ import uuid
 from collections.abc import Callable
 from datetime import datetime
 from typing import Annotated, Any
-from urllib.parse import urlencode
 
 import sqlalchemy as sa
 from fastapi import APIRouter, Depends, Header, Request
@@ -46,6 +45,7 @@ from app.services import (
     retention,
     security_events,
 )
+from app.services.accounts import confirmation_link
 from app.services.availability import expand_due_rules
 from app.services.bookings import start_due_bookings
 from app.strings import TELEGRAM
@@ -87,12 +87,6 @@ async def _raw_body(request: Request) -> bytes:
 def _hook_error(status: int, message: str) -> JSONResponse:
     """The error shape Supabase expects from a hook. The message reaches no user."""
     return JSONResponse({"error": {"http_code": status, "message": message}}, status_code=status)
-
-
-def confirmation_link(link_type: str, token_hash: str) -> str:
-    """Always the app's own address: redirect_to from Supabase is ignored (design 6.2)."""
-    base = get_settings().app_base_url.rstrip("/")
-    return f"{base}/auth/confirm?{urlencode({'token_hash': token_hash, 'type': link_type})}"
 
 
 @router.post("/auth-email")

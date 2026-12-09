@@ -34,6 +34,7 @@ ERRORS: dict[str, str] = {
     "FORBIDDEN": "אין הרשאה לפעולה הזו.",
     "INVALID_JOIN_CODE": "קוד הבניין לא נכון.",
     "ALREADY_MEMBER": "החשבון כבר רשום בבניין הזה.",
+    "ACCOUNT_EXISTS": "למייל הזה כבר יש חשבון. אפשר להיכנס, ולבקש להצטרף מתוך האפליקציה.",
     "SPOT_NOT_FOUND": "החנייה לא נמצאה.",
     "INVITE_INVALID": "ההזמנה לא תקפה: היא כבר נוצלה, בוטלה או שפג תוקפה.",
     "MEMBER_NOT_FOUND": "הדייר לא נמצא.",
@@ -105,6 +106,38 @@ ERRORS: dict[str, str] = {
 # building's name. The code is there because a link from an email may open in the
 # browser instead of the installed app.
 EMAILS: dict[str, dict[str, str]] = {
+    # A join request from someone with no account (open issue 13).
+    "join_code": {
+        "subject": "קוד לבקשת ההצטרפות לשכנייה",
+        "body": (
+            "הקוד לבקשת ההצטרפות: {code}\n\n"
+            "הקוד תקף ל-10 דקות.\n\n"
+            "אם לא ביקשת להצטרף לשכנייה, אפשר להתעלם מהמייל הזה."
+        ),
+    },
+    "join_has_account": {
+        "subject": "כבר יש לך חשבון בשכנייה",
+        "body": (
+            "ביקשת קוד כדי להצטרף לשכנייה, אבל למייל הזה כבר יש חשבון.\n\n"
+            "אפשר להיכנס מהקישור, ולבקש להצטרף לבניין מתוך האפליקציה:\n{link}\n\n"
+            "אם לא ביקשת קוד, אפשר להתעלם מהמייל הזה."
+        ),
+    },
+    "join_approved": {
+        "subject": "ברוכים הבאים לשכנייה של {building}",
+        "body": (
+            "הבקשה להצטרף לשכנייה של {building} אושרה, והחשבון שלך מוכן.\n\n"
+            "לבחירת סיסמה, יש ללחוץ על הקישור:\n{link}\n\n"
+            "הקישור תקף לשעה. אחר כך אפשר להיכנס עם קוד שנשלח למייל, במסך הכניסה: {login}"
+        ),
+    },
+    "join_rejected": {
+        "subject": "הבקשה להצטרף לשכנייה של {building}",
+        "body": (
+            "הבקשה להצטרף לשכנייה של {building} לא אושרה, והפרטים שמסרת נמחקו.\n\n"
+            "לשאלות, אפשר לפנות לוועד הבית."
+        ),
+    },
     "signup": {
         "subject": "אישור כתובת המייל בשכנייה",
         "body": (

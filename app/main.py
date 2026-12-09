@@ -24,6 +24,7 @@ from app.api import (
     health,
     internal,
     join,
+    join_requests,
     me,
     notifications,
     occupied,
@@ -60,6 +61,7 @@ def create_app() -> FastAPI:
     api.include_router(auth.router)
     api.include_router(me.router)
     api.include_router(join.router)
+    api.include_router(join_requests.router)
     api.include_router(admin.router)
     api.include_router(admin_activity.router)
     api.include_router(admin_building.router)

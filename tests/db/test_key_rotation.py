@@ -97,8 +97,12 @@ def test_every_encrypted_column_is_found() -> None:
         "notifications.content_enc",
         "building_requests.people_enc",
         "roles.requested_spots_enc",
+        "join_requests.email_enc",
+        "join_requests.full_name_enc",
+        "join_requests.phone_enc",
+        "join_requests.requested_spots_enc",
     } <= names
-    assert len(names) == 12
+    assert len(names) == 16
 
 
 def test_reencrypt_moves_every_value_to_the_new_key(

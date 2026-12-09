@@ -107,6 +107,40 @@ class Role(Base):
     status_changed_at: Mapped[datetime] = now_column()
 
 
+class JoinRequest(Base):
+    """A request to join a building from someone with no account yet (open issue 13).
+
+    The email was proven with a code before the row was written. Approval creates the
+    account, with this row's id as the user id, and deletes the row. Rejection deletes it,
+    and so does the daily job 30 days after it was sent. One request per email in each
+    building: sending again replaces it.
+    """
+
+    __tablename__ = "join_requests"
+    __table_args__ = (sa.UniqueConstraint("building_id", "email_hash"),)
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    building_id: Mapped[uuid.UUID] = mapped_column(
+        sa.ForeignKey("buildings.id", ondelete="CASCADE")
+    )
+    email: Mapped[str] = mapped_column("email_enc", EncryptedText("join_requests.email"))
+    # The same keyed hash as profiles.email_hash, to find a person's requests.
+    email_hash: Mapped[bytes] = mapped_column(sa.LargeBinary, index=True)
+    full_name: Mapped[str] = mapped_column(
+        "full_name_enc", EncryptedText("join_requests.full_name")
+    )
+    phone: Mapped[str] = mapped_column("phone_enc", EncryptedText("join_requests.phone"))
+    # Spot ids as strings, as on roles.requested_spots.
+    requested_spots: Mapped[list[str] | None] = mapped_column(
+        "requested_spots_enc", EncryptedJSON("join_requests.requested_spots")
+    )
+    privacy_version: Mapped[int]
+    privacy_accepted_at: Mapped[datetime]
+    adult_confirmed_at: Mapped[datetime]
+    # When it was sent, or sent again. The 30 days count from here.
+    created_at: Mapped[datetime] = now_column()
+
+
 class Invite(Base):
     """A one-time registration link for a new tenant or a family member (module 2).
 

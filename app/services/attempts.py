@@ -67,6 +67,11 @@ MAIL_ADDRESS = Limit("mail:address", 20, timedelta(hours=1))
 # Wrong building codes per person. A code shows the building's name and spot numbers,
 # and 8 characters can be guessed only with many tries.
 JOIN_USER = Limit("join:user", 10, timedelta(hours=1))
+# A join request with no account (open issue 13): wrong building codes per address, and
+# wrong email codes per email and per address. 5 tries at a 6-digit code: 1 in 200,000.
+JOIN_ADDRESS = Limit("join:address", 20, timedelta(hours=1))
+JOIN_CODE_EMAIL = Limit("join-code:email", 5, timedelta(hours=1))
+JOIN_CODE_ADDRESS = Limit("join-code:address", 30, timedelta(hours=1))
 # Searches per user (DR-1). The home screen asks /search/count every 60 s instead, with
 # its own limit: two open tabs fit in it. Each hit is a security event and an alert.
 SEARCH_USER = Limit("search:user", 120, timedelta(hours=1))

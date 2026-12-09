@@ -36,7 +36,7 @@ from app.models.parking import (
     GuestPass,
     Spot,
 )
-from app.models.people import Invite, Profile, Role
+from app.models.people import Invite, JoinRequest, Profile, Role
 
 __all__ = [
     "BOOKING_EXCLUSION_NAME",
@@ -54,6 +54,7 @@ __all__ = [
     "DeletionJournal",
     "GuestPass",
     "Invite",
+    "JoinRequest",
     "Notification",
     "ParkingMap",
     "Profile",

@@ -9,6 +9,8 @@
 
 """Finding accounts by email, and the alias Supabase Auth knows them by (design 6.4)."""
 
+from urllib.parse import urlencode
+
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
@@ -32,6 +34,12 @@ def clean_email(raw: str) -> str | None:
     if not at or not local or "@" in local or "." not in domain.strip("."):
         return None
     return email
+
+
+def confirmation_link(link_type: str, token_hash: str) -> str:
+    """Always the app's own address: redirect_to from Supabase is ignored (design 6.2)."""
+    base = get_settings().app_base_url.rstrip("/")
+    return f"{base}/auth/confirm?{urlencode({'token_hash': token_hash, 'type': link_type})}"
 
 
 def find_profile(db: Session, email: str) -> Profile | None:

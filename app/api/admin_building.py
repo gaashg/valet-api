@@ -21,7 +21,7 @@ from sqlalchemy.dialects.postgresql import Range
 
 from app.auth.access import BuildingAdmin, DbSession
 from app.errors import ApiError, error_responses
-from app.models import Booking, BuildingRequest, BuildingSettings, Role, Spot
+from app.models import Booking, BuildingRequest, BuildingSettings, JoinRequest, Role, Spot
 from app.models.enums import BLOCKING_BOOKING_STATUSES, BookingStatus, MemberStatus, RequestStatus
 from app.services import audit, notifications
 from app.services.members import new_join_code
@@ -63,7 +63,9 @@ def dashboard(admin: BuildingAdmin, db: DbSession, now: Now) -> DashboardOut:
         return db.scalar(sa.select(sa.func.count()).select_from(query.subquery())) or 0
 
     return DashboardOut(
-        pending_members=members.get(MemberStatus.PENDING, 0),
+        # Join requests from people with no account wait like pending members (issue 13).
+        pending_members=members.get(MemberStatus.PENDING, 0)
+        + count(sa.select(JoinRequest.id).where(JoinRequest.building_id == building.id)),
         active_members=members.get(MemberStatus.ACTIVE, 0),
         active_spots=count(
             sa.select(Spot.id).where(Spot.building_id == building.id, Spot.is_active)

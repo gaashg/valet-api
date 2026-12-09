@@ -58,6 +58,8 @@ app/
                    ending: reminders and overstay in the tick; occupied: "my spot is
                    taken" reports; parking_requests: asking the building for spots;
                    guests: guest links, "חניתי כאן" and "פיניתי" without an account;
+                   join_requests: asking to join with no account, by an email code;
+                   the account is made only when an admin approves (open issue 13);
                    attempts: login, code and auth-email limits, counted in rate_hits;
                    auth_hold: after Supabase Auth's 429, login and codes answer 429 for
                    every email until it ends;
@@ -78,8 +80,8 @@ app/
                    math and local days
   mail/            email templates and the Gmail SMTP sender
   db/              engine and session, Base and naming convention, encrypted column types
-  models/          the 17 tables (design 5.1's 14, plus rate_hits, security_events and
-                   deletion_journal), and enums
+  models/          the 18 tables (design 5.1's 14, plus rate_hits, security_events,
+                   deletion_journal and join_requests), and enums
   security/        field encryption (AES-GCM), keyrings, email hash
 migrations/        Alembic; versions/NNNN_<slug>.py
 ops/               what the admin runs by hand: tick-schedule.sql (pg_cron, once per

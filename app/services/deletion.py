@@ -32,7 +32,7 @@ from app.auth.gotrue import AuthServiceError, AuthServiceUnavailable, GoTrueClie
 from app.errors import ApiError
 from app.models import Profile, Role
 from app.models.enums import MemberRole, MemberStatus
-from app.services import audit, deletion_journal, members, notifications
+from app.services import audit, deletion_journal, join_requests, members, notifications
 
 log = logging.getLogger(__name__)
 
@@ -71,7 +71,9 @@ def delete_account(
         actor_id=user_id,
         change={"buildings": buildings},
     )
+    email = profile.email
     db.execute(sa.delete(Profile).where(Profile.user_id == user_id))  # roles cascade
+    join_requests.forget_email(db, email)  # any sent before the account existed
     deletion_journal.record(db, user_id, now)  # DR-6: a restore deletes it again
     db.flush()
 

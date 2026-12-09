@@ -64,6 +64,7 @@ class FakeGoTrue:
         self.users: dict[str, FakeUser] = {}
         self.calls: list[Call] = []
         self.emails: list[SentEmail] = []
+        self.links: list[SentEmail] = []  # made by generate_link, never sent
         self.refresh_tokens: dict[str, str] = {}
         # Path -> (status, body) or (status, body, headers): the next call to that path
         # fails this way.
@@ -107,6 +108,7 @@ class FakeGoTrue:
             route = (request.method, path)
         handler = {
             ("POST", "/admin/users"): self._admin_create,
+            ("POST", "/admin/generate_link"): self._generate_link,
             ("DELETE", "/admin/users/{id}"): self._admin_delete,
             ("PUT", "/admin/users/{id}"): self._admin_update,
             ("POST", "/resend"): self._resend,
@@ -174,6 +176,16 @@ class FakeGoTrue:
         self.users[user.id] = user
         return httpx.Response(200, json={"id": user.id, "email": user.email})
 
+    def _generate_link(self, request: httpx.Request, _path: str, body: dict[str, Any]):
+        """Like Supabase: makes a link, and sends nothing. The link verifies like an email's."""
+        self._need_secret(request)
+        user = self.user_by_email(body["email"])
+        if user is None:
+            return self._error(404, "user_not_found")
+        link = SentEmail(body["type"], user.id, secrets.token_hex(28), "000000")
+        self.links.append(link)
+        return httpx.Response(200, json={"hashed_token": link.token_hash, "email": user.email})
+
     def _admin_delete(self, request: httpx.Request, path: str, _body: dict[str, Any]):
         self._need_secret(request)
         self.users.pop(path.rsplit("/", 1)[1], None)
@@ -229,7 +241,7 @@ class FakeGoTrue:
 
     def _verify(self, _request: httpx.Request, _path: str, body: dict[str, Any]):
         if "token_hash" in body:
-            match = [e for e in self.emails if e.token_hash == body["token_hash"]]
+            match = [e for e in self.emails + self.links if e.token_hash == body["token_hash"]]
         else:
             user = self.user_by_email(body["email"])
             match = [
@@ -237,7 +249,7 @@ class FakeGoTrue:
             ]
         if not match or (match[0].type != body["type"] and body["type"] != "email"):
             return self._error(403, "otp_expired")
-        self.emails.remove(match[0])
+        (self.links if match[0] in self.links else self.emails).remove(match[0])
         user = self.users[match[0].user_id]
         user.confirmed = True
         return self._session(user)

@@ -191,16 +191,16 @@ def _quietly(what: str, call: Callable[..., object], *args: object) -> None:
 ACCEPTED = {"status_code": 202, "response_class": Response, "responses": error_responses(422, 429)}
 
 
-def _address(request: Request) -> str:
+def address_key(request: Request) -> str:
     return "address:" + client_address(request)
 
 
-def _count_email(db: DbSession, request: Request, email: str, now: Now) -> None:
+def count_auth_email(db: DbSession, request: Request, email: str, now: Now) -> None:
     """Every auth email request counts, whether the account exists or not."""
     hits = [
         (attempts.MAIL_EMAIL, attempts.email_key(email)),
         (attempts.MAIL_EMAIL_DAY, attempts.email_key(email)),
-        (attempts.MAIL_ADDRESS, _address(request)),
+        (attempts.MAIL_ADDRESS, address_key(request)),
     ]
     attempts.take(db, hits, now)
     start_floor(request, get_settings().auth_email_floor_seconds)
@@ -219,7 +219,7 @@ def _alias_or_none(db: DbSession, email: str) -> str | None:
 def _login_hits(request: Request, email: str) -> list[tuple[attempts.Limit, str]]:
     return [
         (attempts.LOGIN_EMAIL, attempts.email_key(email)),
-        (attempts.LOGIN_ADDRESS, _address(request)),
+        (attempts.LOGIN_ADDRESS, address_key(request)),
     ]
 
 
@@ -236,7 +236,7 @@ def signup(body: SignupIn, request: Request, db: DbSession, gotrue: GoTrue, now:
     email = _email(body.email)
     if body.password is not None:
         _check_new_password(body.password)
-    _count_email(db, request, email, now)
+    count_auth_email(db, request, email, now)
 
     if (existing := _alias_or_none(db, email)) is not None:
         _quietly("signup resend", gotrue.send_signup_email, existing)
@@ -282,7 +282,7 @@ def resend_confirmation(
 ) -> Response:
     """Send the signup confirmation email again."""
     email = _email(body.email)
-    _count_email(db, request, email, now)
+    count_auth_email(db, request, email, now)
     if (alias := _alias_or_none(db, email)) is not None:
         _quietly("resend", gotrue.send_signup_email, alias)
     return Response(status_code=202)
@@ -294,7 +294,7 @@ def magic_link(
 ) -> Response:
     """Email a login link and code. Never creates an account."""
     email = _email(body.email)
-    _count_email(db, request, email, now)
+    count_auth_email(db, request, email, now)
     if (alias := _alias_or_none(db, email)) is not None:
         _quietly("magic link", gotrue.send_magic_link, alias)
     return Response(status_code=202)
@@ -304,7 +304,7 @@ def magic_link(
 def recover(body: EmailIn, request: Request, db: DbSession, gotrue: GoTrue, now: Now) -> Response:
     """Email a password reset link and code."""
     email = _email(body.email)
-    _count_email(db, request, email, now)
+    count_auth_email(db, request, email, now)
     if (alias := _alias_or_none(db, email)) is not None:
         _quietly("recover", gotrue.send_recovery_email, alias)
     return Response(status_code=202)

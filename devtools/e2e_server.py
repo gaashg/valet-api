@@ -23,6 +23,7 @@ Never deployed: nothing in app/ imports it, and Vercel runs app.main.
 
 import argparse
 import os
+import re
 import shutil
 import tempfile
 import uuid
@@ -94,7 +95,7 @@ def build_app(database_url: str, web_origin: str):
     from sqlalchemy.orm import Session
 
     from app.auth.access import get_token_verifier
-    from app.auth.gotrue import get_gotrue
+    from app.auth.gotrue import get_gotrue, get_gotrue_factory
     from app.db.session import create_db_engine, get_session
     from app.mail.sender import get_mailer
     from app.main import create_app
@@ -126,6 +127,7 @@ def build_app(database_url: str, web_origin: str):
     app.dependency_overrides[get_session] = session
     app.dependency_overrides[get_token_verifier] = fake_verifier
     app.dependency_overrides[get_gotrue] = lambda: State.gotrue.client
+    app.dependency_overrides[get_gotrue_factory] = lambda: lambda: State.gotrue.client
     app.dependency_overrides[get_mailer] = lambda: State.mailer
 
     e2e = APIRouter(prefix="/__e2e")
@@ -227,6 +229,20 @@ def build_app(database_url: str, web_origin: str):
             if not sent:
                 raise HTTPException(404)
             return {"type": sent[-1].type, "token_hash": sent[-1].token_hash, "code": sent[-1].code}
+
+    @e2e.get("/mail")
+    def last_mail(to: str) -> dict[str, str]:
+        """The last email the API itself sent this address (not Supabase's): its text, and
+        the first 6-digit code in it, such as a join request's email code (open issue 13)."""
+        sent = [email for address, email in State.mailer.sent if address == to]
+        if not sent:
+            raise HTTPException(404)
+        code = re.search(r"\b(\d{6})\b", sent[-1].text)
+        return {
+            "subject": sent[-1].subject,
+            "text": sent[-1].text,
+            "code": code.group(1) if code else "",
+        }
 
     app.include_router(e2e)
     return app
