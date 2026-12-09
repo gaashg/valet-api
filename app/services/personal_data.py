@@ -38,7 +38,8 @@ from app.models import (
 )
 from app.models.enums import MemberRole, MemberStatus
 from app.services import audit, notifications
-from app.services.spots import building_spots, spot_numbers, spots_held_by
+from app.services.members import member_spots
+from app.services.spots import building_spots, spot_numbers
 
 # --- changing the name or phone --------------------------------------------------------
 
@@ -216,7 +217,7 @@ def export(db: Session, profile: Profile, now: datetime) -> DataExport:
             building=building.name,
             role=role.role,
             status=role.status,
-            spots=spot_numbers(spots_held_by(building_spots(db, building.id), user_id)),
+            spots=spot_numbers(member_spots(building_spots(db, building.id), role)),
             joined_at=role.created_at,
             status_changed_at=role.status_changed_at,
         )

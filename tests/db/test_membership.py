@@ -49,6 +49,21 @@ def held(db: Session, spots: list[Spot], number: str) -> set:
     return residents_of(db.get_one(Spot, spot(spots, number).id))
 
 
+def role_of(db: Session, building: Building, profile: Profile) -> Role | None:
+    db.expire_all()
+    return db.scalar(
+        sa.select(Role).where(Role.building_id == building.id, Role.user_id == profile.user_id)
+    )
+
+
+def join_asking_for(
+    client: TestClient, building: Building, profile: Profile, numbers: list[str]
+) -> None:
+    body = {"join_code": building.join_code, "spots": numbers, **CONTACT}
+    response = client.post("/api/join", json=body, headers=bearer(profile.user_id))
+    assert response.status_code == 201
+
+
 def status_of(db: Session, building: Building, profile: Profile) -> MemberStatus | None:
     db.expire_all()
     role = db.scalar(
@@ -138,15 +153,20 @@ def test_join_needs_login(client: TestClient, building: Building) -> None:
     assert response.status_code == 401
 
 
-def test_join_makes_a_pending_member_with_the_chosen_spot(
+def test_join_keeps_the_chosen_spot_on_the_request(
     client: TestClient, db: Session, resident: Profile, building: Building, spots: list[Spot]
 ) -> None:
+    """Open issue 4: the spot passes only when an admin approves."""
     body = {"join_code": building.join_code, "spots": ["12"], **CONTACT}
     response = client.post("/api/join", json=body, headers=bearer(resident.user_id))
     assert response.status_code == 201
     assert response.json()["status"] == "pending"
     assert response.json()["spots"] == ["12"]
-    assert held(db, spots, "12") == {resident.user_id}
+    assert held(db, spots, "12") == set()
+    role = role_of(db, building, resident)
+    assert role is not None and role.requested_spots == [str(spot(spots, "12").id)]
+    me = client.get("/api/me", headers=bearer(resident.user_id)).json()
+    assert me["memberships"][0]["spots"] == ["12"]
     db.refresh(resident)
     assert (resident.full_name, resident.phone) == ("נועה לוי", "0501234567")
     [entry] = db.scalars(sa.select(AuditLog).where(AuditLog.action == "member.join")).all()
@@ -227,7 +247,8 @@ def test_admin_lists_members_pending_first_without_email(
     spots: list[Spot],
 ) -> None:
     make_member(db, building, resident, status=MemberStatus.PENDING)
-    give_spot(db, spots, "12", resident)
+    role_of(db, building, resident).requested_spots = [str(spot(spots, "12").id)]
+    db.commit()
     gone = make_profile(db, "gone@example.org")
     make_member(db, building, gone, status=MemberStatus.LEFT)
     response = client.get("/api/admin/members", headers=as_admin)
@@ -271,6 +292,68 @@ def test_approve_then_suspend_then_approve_again(
         assert status_of(db, building, resident) == status
     actions = db.scalars(sa.select(AuditLog.action).order_by(AuditLog.id)).all()
     assert actions[-3:] == ["member.approve", "member.suspend", "member.approve"]
+
+
+def test_approval_assigns_the_spots_asked_for(
+    client: TestClient,
+    db: Session,
+    as_admin: dict[str, str],
+    resident: Profile,
+    building: Building,
+    spots: list[Spot],
+) -> None:
+    other = make_profile(db, "other@example.org")
+    make_member(db, building, other)
+    give_spot(db, spots, "12", other)
+    join_asking_for(client, building, resident, ["7", "12"])
+    assert held(db, spots, "7") == set()
+    assert held(db, spots, "12") == {other.user_id}
+
+    assert act(client, as_admin, resident, "approve").status_code == 204
+    assert held(db, spots, "7") == {resident.user_id}
+    assert held(db, spots, "12") == {other.user_id, resident.user_id}
+    assert role_of(db, building, resident).requested_spots is None
+    entry = db.scalars(
+        sa.select(AuditLog).where(AuditLog.action == "member.approve").order_by(AuditLog.id)
+    ).all()[-1]
+    assert entry.change == {"spots": ["7", "12"]}
+
+
+def test_approval_skips_a_spot_deleted_since_the_request(
+    client: TestClient,
+    db: Session,
+    as_admin: dict[str, str],
+    resident: Profile,
+    building: Building,
+    spots: list[Spot],
+) -> None:
+    join_asking_for(client, building, resident, ["7", "15"])
+    db.delete(db.get_one(Spot, spot(spots, "15").id))
+    db.commit()
+    assert act(client, as_admin, resident, "approve").status_code == 204
+    assert held(db, spots, "7") == {resident.user_id}
+    assert status_of(db, building, resident) == MemberStatus.ACTIVE
+
+
+def test_reject_and_left_never_touch_the_spot_asked_for(
+    client: TestClient,
+    db: Session,
+    as_admin: dict[str, str],
+    resident: Profile,
+    building: Building,
+    spots: list[Spot],
+) -> None:
+    other = make_profile(db, "other@example.org")
+    make_member(db, building, other)
+    give_spot(db, spots, "12", other)
+    second = make_profile(db, "second@example.org")
+    join_asking_for(client, building, resident, ["12"])
+    join_asking_for(client, building, second, ["12"])
+
+    assert act(client, as_admin, resident, "reject").status_code == 204
+    assert act(client, as_admin, second, "left").status_code == 204
+    assert held(db, spots, "12") == {other.user_id}
+    assert role_of(db, building, second).requested_spots is None
 
 
 def test_approved_member_gets_in(
@@ -746,10 +829,13 @@ def test_invite_activates_a_pending_member_but_not_a_suspended_one(
     building: Building,
 ) -> None:
     make_member(db, building, resident, status=MemberStatus.PENDING)
+    role_of(db, building, resident).requested_spots = [str(uuid.uuid4())]
+    db.commit()
     token = token_of(invite(client, as_admin, "add", []))
     body = {"token": token, **CONTACT}
     client.post("/api/invites/accept", json=body, headers=bearer(resident.user_id))
     assert status_of(db, building, resident) == MemberStatus.ACTIVE
+    assert role_of(db, building, resident).requested_spots is None  # the invite decides
 
     suspended = make_profile(db, "suspended@example.org")
     make_member(db, building, suspended, status=MemberStatus.SUSPENDED)

@@ -21,9 +21,9 @@ from app.errors import error_responses
 from app.models import Building, Role
 from app.models.enums import MemberRole, MemberStatus, Theme
 from app.services import attempts, deletion, notifications, personal_data, security_events
-from app.services.members import FullName, Phone
+from app.services.members import FullName, Phone, member_spots
 from app.services.personal_data import DataExport
-from app.services.spots import building_spots, spot_numbers, spots_held_by
+from app.services.spots import building_spots, spot_numbers
 from app.timeslots import Now
 
 router = APIRouter(tags=["me"])
@@ -89,7 +89,7 @@ def stored_theme(value: str | None) -> Theme:
 
 
 def membership_out(db: Session, role: Role, building: Building) -> MembershipOut:
-    spots = spots_held_by(building_spots(db, building.id), role.user_id)
+    spots = member_spots(building_spots(db, building.id), role)
     settings = building.building_settings()
     return MembershipOut(
         building_id=building.id,

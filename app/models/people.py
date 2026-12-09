@@ -98,6 +98,11 @@ class Role(Base):
     status: Mapped[MemberStatus] = mapped_column(
         str_enum(MemberStatus), server_default=MemberStatus.PENDING.value
     )
+    # The spot ids (as strings) a pending resident asked for. They pass to the resident
+    # only when an admin approves (open issue 4). Encrypted: it links a person to a spot.
+    requested_spots: Mapped[list[str] | None] = mapped_column(
+        "requested_spots_enc", EncryptedJSON("roles.requested_spots")
+    )
     created_at: Mapped[datetime] = now_column()
     status_changed_at: Mapped[datetime] = now_column()
 

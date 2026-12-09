@@ -27,8 +27,8 @@ from app.models import Invite, Profile, Role
 from app.models.enums import InviteKind, MemberRole, MemberStatus
 from app.services import mail_budget, members, notifications
 from app.services.accounts import MAX_EMAIL_LENGTH, clean_email
-from app.services.members import MAX_SPOTS_PER_REQUEST, MemberAction
-from app.services.spots import building_spots, spot_numbers, spots_held_by
+from app.services.members import MAX_SPOTS_PER_REQUEST, MemberAction, member_spots
+from app.services.spots import building_spots, spot_numbers
 from app.timeslots import Now
 
 log = logging.getLogger(__name__)
@@ -70,7 +70,7 @@ def list_members(admin: BuildingAdmin, db: DbSession) -> list[MemberOut]:
             phone=profiles[role.user_id].phone,
             role=role.role,
             status=role.status,
-            spots=spot_numbers(spots_held_by(spots, role.user_id)),
+            spots=spot_numbers(member_spots(spots, role)),
             status_changed_at=role.status_changed_at,
         )
         for role in roles

@@ -30,7 +30,14 @@ from app.errors import ApiError
 from app.models import Building, Invite, Profile, Role, Spot
 from app.models.enums import InviteKind, MemberRole, MemberStatus
 from app.services import audit, departure, notifications, parking_requests
-from app.services.spots import assign, building_spots, residents_of, spots_held_by, unassign
+from app.services.spots import (
+    assign,
+    building_spots,
+    residents_of,
+    spot_numbers,
+    spots_held_by,
+    unassign,
+)
 
 INVITE_DAYS = 7
 MAX_SPOTS_PER_REQUEST = 10
@@ -90,6 +97,22 @@ def _lock_role(db: Session, building_id: uuid.UUID, user_id: uuid.UUID) -> Role 
     )
 
 
+def requested_spots(spots: Iterable[Spot], role: Role) -> list[Spot]:
+    """The spots a pending resident asked for that still exist (open issue 4)."""
+    wanted = set(role.requested_spots or [])
+    return [spot for spot in spots if str(spot.id) in wanted]
+
+
+def member_spots(spots: Iterable[Spot], role: Role) -> list[Spot]:
+    """The spots to show for a member: the ones held, and for a pending request, the
+    ones asked for."""
+    spots = list(spots)
+    held = spots_held_by(spots, role.user_id)
+    if role.status != MemberStatus.PENDING:
+        return held
+    return held + [spot for spot in requested_spots(spots, role) if spot not in held]
+
+
 def pick_spots(spots: Iterable[Spot], numbers: Iterable[str]) -> list[Spot]:
     """The active spots with these numbers. Any unknown number fails the whole request."""
     by_number = {spot.number: spot for spot in spots if spot.is_active}
@@ -126,7 +149,8 @@ def join(
     contact: Contact,
     now: datetime,
 ) -> tuple[Role, Building]:
-    """A new pending member, assigned to the spots they chose. The admin approves later.
+    """A new pending member. The spots they chose stay on the request, and pass to them
+    only when an admin approves (open issue 4).
 
     A resident who left the building may join again. The building's admins are told.
     """
@@ -143,8 +167,7 @@ def join(
     _set_status(role, MemberStatus.PENDING, now)
     set_contact(profile, contact)
     profile.orphaned_at = None
-    for spot in chosen:
-        assign(spot, profile.user_id, now)
+    role.requested_spots = [str(spot.id) for spot in chosen] or None
     audit.record(
         db,
         action="member.join",
@@ -314,6 +337,7 @@ def accept_invite(
         role.role = MemberRole.RESIDENT
     if role.status != MemberStatus.ACTIVE:
         _set_status(role, MemberStatus.ACTIVE, now)
+    role.requested_spots = None  # a pending request's spots were never approved
     set_contact(profile, contact)
     profile.orphaned_at = None
     for spot in chosen:
@@ -373,6 +397,7 @@ def _leave(
     if role is None or role.status == MemberStatus.LEFT:
         return
     _set_status(role, MemberStatus.LEFT, now)
+    role.requested_spots = None
     result = departure.depart(db, building, user_id, held, actor_id=actor_id, now=now)
     audit.record(
         db,
@@ -438,8 +463,9 @@ def change_status(
         building = db.get_one(Building, building_id)
         _leave(db, building, spots, user_id, actor_id=admin_id, reason="admin", now=now)
         return
+    change: dict[str, object] | None = None
     if act == MemberAction.REJECT:
-        for spot in spots_held_by(spots, user_id):
+        for spot in spots_held_by(spots, user_id):  # requests made before migration 0015
             unassign(spot, user_id)
         db.delete(role)
         _forget_if_unattached(db, building_id, user_id, now)
@@ -450,6 +476,12 @@ def change_status(
         was_pending = role.status == MemberStatus.PENDING
         _set_status(role, new, now)
         if was_pending and new == MemberStatus.ACTIVE:  # not when a suspension ends
+            # The spots asked for pass now (open issue 4). Spots deleted since are skipped.
+            granted = requested_spots(spots, role)
+            for spot in granted:
+                assign(spot, user_id, now)
+            role.requested_spots = None
+            change = {"spots": spot_numbers(granted)}
             building = db.get_one(Building, building_id)
             content = {"building": building.name}
             notifications.notify(
@@ -462,6 +494,7 @@ def change_status(
         entity_id=user_id,
         building_id=building_id,
         actor_id=admin_id,
+        change=change,
     )
 
 

@@ -43,9 +43,10 @@ def building_spots(db: Session, building_id: uuid.UUID, *, for_update: bool = Fa
 
 
 def residents_of(spot: Spot) -> set[uuid.UUID]:
-    """Everyone assigned to the spot, in any status. A pending member is assigned the
-    spots they chose before the admin approves (open issue 4), so anything shown to
-    other people, or sent to the owners, uses ``active_residents_of`` instead."""
+    """Everyone assigned to the spot, in any status. Since migration 0015 a pending
+    member's spots wait on the request (``Role.requested_spots``), but one who joined
+    before it, or a suspended member, is still assigned. So anything shown to other
+    people, or sent to the owners, uses ``active_residents_of`` instead."""
     return set(_entries(spot))
 
 
