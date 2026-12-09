@@ -24,7 +24,7 @@ Two layers keep a spot from being booked twice:
 
 import uuid
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import date, datetime, time, timedelta
 
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
@@ -45,6 +45,7 @@ from app.services.availability import (
     cancel_booking,
     cut_window,
     occupancy,
+    zone_of,
 )
 from app.services.spots import (
     active_residents_of,
@@ -54,7 +55,7 @@ from app.services.spots import (
     only_active,
     residents_of,
 )
-from app.timeslots import SLOT, Interval, ceil_slot, floor_slot
+from app.timeslots import SLOT, Interval, ceil_slot, floor_slot, local_to_utc
 
 EXCLUSION_VIOLATION = "23P01"
 MAX_QUANTITY = 20
@@ -341,6 +342,45 @@ def cancel(
         )
     db.commit()
     return booking
+
+
+def day_bookings(
+    db: Session, building: Building, admin_id: uuid.UUID, spot_id: uuid.UUID, day: date
+) -> list[Booking]:
+    """The admin's look at one spot on one local day: its bookings that haven't ended
+    (open issue 22, design 7.2 item 5), to find the one to cancel.
+
+    One spot and one day, and each look goes to the audit log, so settling a dispute
+    doesn't show the building's pattern (design review DR-13). The route gives no
+    name, phone or user id.
+    """
+    spot = db.scalar(sa.select(Spot).where(Spot.building_id == building.id, Spot.id == spot_id))
+    if spot is None:
+        raise ApiError(404, "SPOT_NOT_FOUND")
+    zone = zone_of(building)
+    window = Interval(
+        local_to_utc(day, time(0), zone), local_to_utc(day + timedelta(days=1), time(0), zone)
+    )
+    found = db.scalars(
+        sa.select(Booking)
+        .where(
+            Booking.spot_id == spot.id,
+            Booking.status.in_(BLOCKING_BOOKING_STATUSES),
+            Booking.period.overlaps(window.as_range()),
+        )
+        .order_by(sa.func.lower(Booking.period))
+    ).all()
+    audit.record(
+        db,
+        action="booking.list",
+        entity="spot",
+        entity_id=spot.id,
+        building_id=building.id,
+        actor_id=admin_id,
+        change={"number": spot.number, "date": day.isoformat()},
+    )
+    db.commit()
+    return list(found)
 
 
 def vacate(

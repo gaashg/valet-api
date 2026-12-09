@@ -14,10 +14,11 @@ and a phone while the booking is open (upcoming, running or overstaying).
 """
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
+from typing import Annotated
 
 import sqlalchemy as sa
-from fastapi import APIRouter
+from fastapi import APIRouter, Query
 from pydantic import AwareDatetime, BaseModel, Field, model_validator
 
 from app.api.idempotency import ClientKey
@@ -108,6 +109,20 @@ class SpotBookingOut(BookingOut):
 
 class SpotBookingsOut(BaseModel):
     bookings: list[SpotBookingOut]
+
+
+class AdminBookingOut(BaseModel):
+    """No name, phone or user id (design review DR-13)."""
+
+    id: uuid.UUID
+    start: datetime
+    end: datetime
+    status: BookingStatus  # confirmed can be cancelled; active and overstay have started
+    for_guest: bool
+
+
+class AdminBookingsOut(BaseModel):
+    bookings: list[AdminBookingOut]
 
 
 def _fields(booking: Booking, spot: Spot) -> dict:
@@ -260,6 +275,32 @@ def spot_bookings(member: ActiveMember, db: DbSession, now: Now) -> SpotBookings
                 booker=_contact(item.booker, item.booking) if item.booker else None,
             )
             for item in items
+        ]
+    )
+
+
+@admin_router.get(
+    "", response_model=AdminBookingsOut, responses=error_responses(401, 403, 404, 422)
+)
+def admin_bookings(
+    spot: uuid.UUID,
+    day: Annotated[date, Query(alias="date")],
+    admin: BuildingAdmin,
+    db: DbSession,
+) -> AdminBookingsOut:
+    """One spot's bookings on one day (Israel time) that haven't ended, to find the one
+    to cancel (open issue 22). Each call goes to the audit log."""
+    found = service.day_bookings(db, admin.building, admin.user_id, spot, day)
+    return AdminBookingsOut(
+        bookings=[
+            AdminBookingOut(
+                id=booking.id,
+                start=Interval.of(booking.period).start,
+                end=Interval.of(booking.period).end,
+                status=booking.status,
+                for_guest=booking.for_guest,
+            )
+            for booking in found
         ]
     )
 

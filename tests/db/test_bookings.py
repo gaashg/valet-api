@@ -561,6 +561,72 @@ def test_others_do_not_see_the_booking(
             )
 
 
+def test_the_admin_finds_one_spots_bookings_on_one_day_with_no_names(
+    client: TestClient,
+    clock: Clock,
+    db: Session,
+    building: Building,
+    spots: list[Spot],
+    people: dict,
+) -> None:
+    """Open issue 22: one spot, one Israel day, open bookings only, and each look audited."""
+    admin = make_profile(db, "admin@example.org", name="ועד הבית")
+    make_member(db, building, admin, role=MemberRole.BUILDING_ADMIN)
+    booker = people["booker"]
+    morning = taken(db, spots[0], at(8), at(10), booker)
+    # 23:00-01:00 in Israel: on the 10th and on the 11th.
+    night = taken(db, spots[0], at(21), at(23), booker)
+    night.for_guest = True
+    taken(db, spots[0], at(23), at(24), booker)  # the 11th, 01:00 in Israel
+    taken(db, spots[1], at(12), at(13), booker)  # another spot
+    gone = taken(db, spots[0], at(12), at(13), booker)
+    gone.status = BookingStatus.CANCELLED
+    db.commit()
+
+    def look(spot: object, day: str, aal: str = "aal2"):
+        return client.get(
+            "/api/admin/bookings",
+            params={"spot": str(spot), "date": day},
+            headers=bearer(admin.user_id, aal=aal),
+        )
+
+    assert error(look(spots[0].id, "2026-12-10", aal="aal1")) == (403, "MFA_REQUIRED")
+    resident = client.get(
+        "/api/admin/bookings",
+        params={"spot": str(spots[0].id), "date": "2026-12-10"},
+        headers=bearer(booker.user_id, aal="aal2"),
+    )
+    assert error(resident) == (403, "FORBIDDEN")
+    assert error(look(uuid.uuid4(), "2026-12-10")) == (404, "SPOT_NOT_FOUND")
+    assert look(spots[0].id, "10.12.2026").status_code == 422
+
+    response = look(spots[0].id, "2026-12-10")
+    assert response.status_code == 200
+    found = response.json()["bookings"]
+    assert [b["id"] for b in found] == [str(morning.id), str(night.id)]
+    assert found[1] == {
+        "id": str(night.id),
+        "start": "2026-12-10T21:00:00Z",
+        "end": "2026-12-10T23:00:00Z",
+        "status": "confirmed",
+        "for_guest": True,
+    }
+    assert str(booker.user_id) not in response.text
+    assert "דנה" not in response.text
+    assert len(look(spots[0].id, "2026-12-11").json()["bookings"]) == 2
+
+    db.expire_all()
+    looks = db.scalars(
+        sa.select(AuditLog).where(AuditLog.action == "booking.list").order_by(AuditLog.id)
+    ).all()
+    assert [(e.entity, e.entity_id, e.change) for e in looks] == [
+        ("spot", str(spots[0].id), {"number": "7", "date": "2026-12-10"}),
+        ("spot", str(spots[0].id), {"number": "7", "date": "2026-12-11"}),
+    ]
+    log = client.get("/api/admin/audit", headers=bearer(admin.user_id, aal="aal2")).json()
+    assert log["items"][0]["details"] == {"number": "7", "date": "2026-12-11"}
+
+
 def test_the_admin_cancels_with_two_factor_and_a_reason(
     client: TestClient,
     clock: Clock,

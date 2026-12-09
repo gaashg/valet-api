@@ -77,6 +77,7 @@ DETAIL_KEYS = (
     "requests",
     "cancelled",
     "rules",
+    "date",
 )
 # Lists of user ids in the details, shown as names.
 PEOPLE_KEYS = ("added", "removed")
