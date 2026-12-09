@@ -22,13 +22,14 @@ from sqlalchemy.orm import Session
 
 from app.errors import ApiError
 from app.mail.sender import get_mailer
-from app.models import AuditLog, Booking, Building, Invite, Profile, Role, Spot
+from app.models import AuditLog, Availability, Booking, Building, Invite, Profile, Role, Spot
 from app.models.enums import BookingStatus, InviteKind, MemberRole, MemberStatus
 from app.services.members import Contact, accept_invite, hash_token
 from app.services.spots import assign, residents_of
 from app.timeslots import Interval, utc_now
 from tests.auth_helpers import bearer
 from tests.db.conftest import LONG_AGO, Clock, emails_counted, make_member, make_profile
+from tests.db.notify_helpers import free, kinds
 from tests.fake_mail import FakeMailer
 
 pytestmark = pytest.mark.db
@@ -633,7 +634,6 @@ def test_accept_replace_invite(
     old_tenant = make_profile(db, "old@example.org")
     make_member(db, building, old_tenant)
     give_spot(db, spots, "12", old_tenant)
-    give_spot(db, spots, "7", old_tenant)
     neighbour = make_profile(db, "neighbour@example.org")
     make_member(db, building, neighbour)
     give_spot(db, spots, "15", neighbour)
@@ -644,13 +644,111 @@ def test_accept_replace_invite(
     )
     assert response.status_code == 200
     assert held(db, spots, "12") == {resident.user_id}
-    assert held(db, spots, "7") == set()  # the departed tenant is cut off entirely
-    assert status_of(db, building, old_tenant) == MemberStatus.LEFT
+    assert status_of(db, building, old_tenant) == MemberStatus.LEFT  # no spot left
     assert status_of(db, building, neighbour) == MemberStatus.ACTIVE
     assert held(db, spots, "15") == {neighbour.user_id}
     actions = db.scalars(sa.select(AuditLog.action)).all()
     assert "member.left" in actions
     assert "invite.accept" in actions
+
+
+def windows_on(db: Session, spot: Spot) -> int:
+    return db.scalar(
+        sa.select(sa.func.count()).select_from(Availability).where(Availability.spot_id == spot.id)
+    )
+
+
+def test_a_replace_invite_takes_only_its_own_spots(
+    client: TestClient,
+    db: Session,
+    clock: Clock,
+    as_admin: dict[str, str],
+    resident: Profile,
+    building: Building,
+    spots: list[Spot],
+) -> None:
+    """Open issue 3: a holder who keeps another spot stays, loses only the invite's spot,
+    and is told. The spot passes clean, as when its only holder leaves."""
+    old_tenant = make_profile(db, "old@example.org")
+    make_member(db, building, old_tenant)
+    give_spot(db, spots, "12", old_tenant)
+    give_spot(db, spots, "7", old_tenant)
+    booker = make_profile(db, "booker@example.org")
+    make_member(db, building, booker)
+    on_12 = spot_booking(db, "12", spots, booker, clock.now + timedelta(hours=3))
+    own = spot_booking(db, "15", spots, old_tenant, clock.now + timedelta(hours=3))
+    tomorrow = clock.now + timedelta(days=1)
+    free(db, spot(spots, "12"), tomorrow, tomorrow + timedelta(hours=2))
+    free(db, spot(spots, "7"), tomorrow, tomorrow + timedelta(hours=2))
+
+    token = token_of(invite(client, as_admin, "replace", ["12"]))
+    response = client.post(
+        "/api/invites/accept", json={"token": token, **CONTACT}, headers=bearer(resident.user_id)
+    )
+    assert response.status_code == 200, response.text
+    assert held(db, spots, "12") == {resident.user_id}
+    assert held(db, spots, "7") == {old_tenant.user_id}
+    assert status_of(db, building, old_tenant) == MemberStatus.ACTIVE
+    assert db.get_one(Booking, on_12.id).status == BookingStatus.CANCELLED
+    assert db.get_one(Booking, own.id).status == BookingStatus.CONFIRMED  # still a resident
+    assert (windows_on(db, spot(spots, "12")), windows_on(db, spot(spots, "7"))) == (0, 1)
+    assert "spot_passed" in kinds(client, old_tenant)
+    assert "tenant_change_cancelled" in kinds(client, booker)
+    actions = db.scalars(sa.select(AuditLog.action)).all()
+    assert "member.spots_passed" in actions
+    assert "member.left" not in actions
+
+
+def test_a_spot_shared_with_a_leaver_is_released_once(
+    client: TestClient,
+    db: Session,
+    as_admin: dict[str, str],
+    resident: Profile,
+    building: Building,
+    spots: list[Spot],
+) -> None:
+    keeps = make_profile(db, "keeps@example.org")
+    make_member(db, building, keeps)
+    give_spot(db, spots, "12", keeps)
+    give_spot(db, spots, "7", keeps)
+    goes = make_profile(db, "goes@example.org")
+    make_member(db, building, goes)
+    give_spot(db, spots, "12", goes)
+
+    token = token_of(invite(client, as_admin, "replace", ["12"]))
+    response = client.post(
+        "/api/invites/accept", json={"token": token, **CONTACT}, headers=bearer(resident.user_id)
+    )
+    assert response.status_code == 200, response.text
+    assert status_of(db, building, keeps) == MemberStatus.ACTIVE
+    assert status_of(db, building, goes) == MemberStatus.LEFT
+    assert held(db, spots, "12") == {resident.user_id}
+    assert held(db, spots, "7") == {keeps.user_id}
+    assert db.scalars(sa.select(AuditLog.action)).all().count("spot.released") == 1
+
+
+def test_a_replace_invite_may_take_one_of_an_admins_spots(
+    client: TestClient,
+    db: Session,
+    as_admin: dict[str, str],
+    resident: Profile,
+    building: Building,
+    spots: list[Spot],
+) -> None:
+    """CR-2 keeps another admin in the building. One who keeps a spot isn't removed."""
+    other_admin = make_profile(db, "other-admin@example.org")
+    make_member(db, building, other_admin, role=MemberRole.BUILDING_ADMIN)
+    give_spot(db, spots, "12", other_admin)
+    give_spot(db, spots, "7", other_admin)
+    assert code(invite(client, as_admin, "replace", ["7", "12"])) == "SPOT_HELD_BY_ADMIN"
+
+    token = token_of(invite(client, as_admin, "replace", ["12"]))
+    response = client.post(
+        "/api/invites/accept", json={"token": token, **CONTACT}, headers=bearer(resident.user_id)
+    )
+    assert response.status_code == 200, response.text
+    assert status_of(db, building, other_admin) == MemberStatus.ACTIVE
+    assert held(db, spots, "7") == {other_admin.user_id}
 
 
 def spot_booking(db: Session, number: str, spots: list[Spot], by: Profile, start, hours=1):

@@ -95,6 +95,7 @@ KINDS: dict[str, Kind] = {
     "tenant_change_cancelled": Kind(url="/search", actions=(("search", "/search"),)),
     "spot_deactivated": Kind(url="/my-spot"),
     "spot_reactivated": Kind(url="/my-spot"),
+    "spot_passed": Kind(url="/my-spot"),
     "member_left": Kind(url="/", email_fallback="member_left"),
     "building_message": Kind(url="/notifications", email_fallback="building_message"),
     "tick_failed": Kind(url="/system", urgent=True),

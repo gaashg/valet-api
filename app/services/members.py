@@ -237,6 +237,56 @@ def _refuse_replacing_admins(
         raise ApiError(409, "LAST_ADMIN")
 
 
+def split_holders(
+    spots: list[Spot], chosen: list[Spot], holders: set[uuid.UUID]
+) -> tuple[set[uuid.UUID], set[uuid.UUID]]:
+    """A "replace" invite (open issue 3): ``(leaving, staying)``. A holder whose every
+    spot is in the invite leaves the building; one who holds another spot stays, and
+    loses only the invite's spots."""
+    chosen_ids = {spot.id for spot in chosen}
+    leaving = {
+        user_id
+        for user_id in holders
+        if {spot.id for spot in spots_held_by(spots, user_id)} <= chosen_ids
+    }
+    return leaving, holders - leaving
+
+
+def _pass_spots(
+    db: Session,
+    building: Building,
+    chosen: list[Spot],
+    staying: set[uuid.UUID],
+    *,
+    actor_id: uuid.UUID,
+    now: datetime,
+) -> None:
+    """Holders who keep another spot lose the invite's spots, and are told which passed.
+    A spot left with no resident loses its windows, rules and future bookings, as when its
+    only resident leaves. Runs after the leavers' departure, which released the spots
+    that only leavers held."""
+    touched = [spot for spot in chosen if residents_of(spot) & staying]
+    for user_id in sorted(staying):
+        lost = [spot for spot in touched if user_id in residents_of(spot)]
+        for spot in lost:
+            unassign(spot, user_id)
+            notifications.notify(
+                db, user_id, "spot_passed", {"spot": spot.number}, building_id=building.id, now=now
+            )
+        audit.record(
+            db,
+            action="member.spots_passed",
+            entity="role",
+            entity_id=user_id,
+            building_id=building.id,
+            actor_id=actor_id,
+            change={"spots": spot_numbers(lost)},
+        )
+    for spot in touched:
+        if not residents_of(spot):
+            departure.release_spot(db, building, spot, actor_id=actor_id, now=now)
+
+
 def create_invite(
     db: Session,
     building: Building,
@@ -246,12 +296,13 @@ def create_invite(
     now: datetime,
 ) -> tuple[Invite, str]:
     """A one-time link, valid for a week. Returns the invite and the token (shown once)."""
-    chosen = pick_spots(building_spots(db, building.id), spot_numbers)
+    spots = building_spots(db, building.id)
+    chosen = pick_spots(spots, spot_numbers)
     if kind == InviteKind.REPLACE:
         if not chosen:
             raise ApiError(400, "REPLACE_NEEDS_SPOT")
-        holders = set().union(*map(residents_of, chosen))
-        _refuse_replacing_admins(db, building.id, holders, admin_id)
+        leaving, _ = split_holders(spots, chosen, set().union(*map(residents_of, chosen)))
+        _refuse_replacing_admins(db, building.id, leaving, admin_id)
     token = secrets.token_urlsafe(16)  # 128 bits
     invite = Invite(
         building_id=building.id,
@@ -296,19 +347,21 @@ def accept_invite(
 ) -> tuple[Role, Building]:
     """The invited resident is active at once (design 7.3, item 5).
 
-    With a "replace" invite, everyone else assigned to the invite's spots leaves the
-    building, with everything that follows (``app.services.departure``). The spots then
-    have no windows, rules or future bookings left, and pass to the new resident.
+    With a "replace" invite, everyone else assigned to the invite's spots loses them
+    (open issue 3). Those left with no spot leave the building, with everything that
+    follows (``app.services.departure``); those who keep another spot stay, and are told.
+    The spots then have no windows, rules or future bookings left, and pass to the new
+    resident.
     """
     invite = find_open_invite(db, token, now, for_update=True)
     building = db.get_one(Building, invite.building_id)
-    leaving: set[uuid.UUID] = set()
+    holders_before: set[uuid.UUID] = set()
     if invite.kind == InviteKind.REPLACE:
-        # The people who will leave, read before the spots are locked: their open requests
+        # The people who may leave, read before the spots are locked: their open requests
         # are locked first (app/services/locking.py).
         unlocked = invite_spots(building_spots(db, building.id), invite)
-        leaving = set().union(*map(residents_of, unlocked)) - {profile.user_id}
-        parking_requests.lock_open(db, building.id, sorted(leaving))
+        holders_before = set().union(*map(residents_of, unlocked)) - {profile.user_id}
+        parking_requests.lock_open(db, building.id, sorted(holders_before))
     spots = building_spots(db, building.id, for_update=True)
     chosen = invite_spots(spots, invite)
 
@@ -317,18 +370,19 @@ def accept_invite(
         raise ApiError(403, "NOT_ACTIVE_MEMBER")
 
     replaced: set[uuid.UUID] = set()
+    staying: set[uuid.UUID] = set()
     if invite.kind == InviteKind.REPLACE:
-        for spot in chosen:
-            replaced |= residents_of(spot)
-        replaced.discard(profile.user_id)
-        if not replaced <= leaving:  # someone was assigned in between
+        holders = set().union(*map(residents_of, chosen)) - {profile.user_id}
+        if not holders <= holders_before:  # someone was assigned in between
             raise ApiError(409, "TRY_AGAIN")
+        replaced, staying = split_holders(spots, chosen, holders)
         # Checked again here: someone may have become an admin since the invite was made.
         _refuse_replacing_admins(db, building.id, replaced, invite.invited_by)
         for user_id in sorted(replaced):
             _leave(
                 db, building, spots, user_id, actor_id=profile.user_id, reason="replaced", now=now
             )
+        _pass_spots(db, building, chosen, staying, actor_id=profile.user_id, now=now)
 
     if role is None:
         role = Role(user_id=profile.user_id, building_id=building.id, role=MemberRole.RESIDENT)
@@ -351,7 +405,11 @@ def accept_invite(
         entity_id=invite.id,
         building_id=building.id,
         actor_id=profile.user_id,
-        change={"spots": [spot.number for spot in chosen], "replaced": len(replaced)},
+        change={
+            "spots": [spot.number for spot in chosen],
+            "replaced": len(replaced),
+            "kept_other_spots": len(staying),
+        },
     )
     return role, building
 

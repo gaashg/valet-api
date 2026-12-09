@@ -289,6 +289,11 @@ NOTIFICATIONS: dict[str, dict[str, str]] = {
         "title": "חנייה {spot} פעילה שוב",
         "body": "אפשר לפרסם אותה שוב. זמנים קבועים חוזרים לבד.",
     },
+    # A "replace" invite took one of several spots (open issue 3, design 7.3 item 7).
+    "spot_passed": {
+        "title": "חנייה {spot} עברה לדייר חדש",
+        "body": "היא כבר לא משויכת אליך, והזמנים שפרסמת לה בוטלו. שאר החניות שלך נשארות.",
+    },
     "member_left": {
         "title": "החשבון בשכנייה של {building} נותק",
         "body": "ההזמנות העתידיות שלך בוטלו. לשאלות אפשר לפנות לוועד הבית.",
