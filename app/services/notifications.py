@@ -90,6 +90,31 @@ def prefs_of(profile: Profile) -> dict[str, bool]:
     return {key: bool(stored.get(key, default)) for key, default in DEFAULT_PREFS.items()}
 
 
+# The channels a person chose (open issue 7): every notification goes to each of them.
+# Kept in notification_prefs; missing means every channel, as before the choice existed.
+CHANNELS_PREF = "channels"
+
+
+def chosen_channels(profile: Profile) -> list[NotificationChannel]:
+    stored = (profile.notification_prefs or {}).get(CHANNELS_PREF)
+    if stored is None:
+        return list(DEVICE_CHANNELS)
+    return [channel for channel in DEVICE_CHANNELS if channel.value in stored]
+
+
+def choose_channels(profile: Profile, channels: Iterable[NotificationChannel]) -> None:
+    wanted = set(channels)
+    values = [channel.value for channel in DEVICE_CHANNELS if channel in wanted]
+    profile.notification_prefs = {**(profile.notification_prefs or {}), CHANNELS_PREF: values}
+
+
+def channel_connected(profile: Profile, channel: NotificationChannel) -> None:
+    """A channel the person just connected is chosen at once (open issue 7)."""
+    current = chosen_channels(profile)
+    if channel not in current:
+        choose_channels(profile, [*current, channel])
+
+
 MUTED = "notifications_muted"
 
 
@@ -239,7 +264,8 @@ def message_of(db: Session, row: Notification, now: datetime, *, in_app: bool = 
 
 
 def connected(profile: Profile, channels: channel_config.Channels) -> list[NotificationChannel]:
-    """The device channels that can reach this person, the preferred one first."""
+    """The device channels that can reach this person, the preferred one first: the
+    order a fallback tries them in."""
     available = []
     if channels.push and profile.push_subscriptions:
         available.append(NotificationChannel.PUSH)
@@ -340,10 +366,28 @@ def _email(
     return "sent"
 
 
+def _send(
+    profile: Profile,
+    row: Notification,
+    message: Message,
+    channel: NotificationChannel,
+    channels: channel_config.Channels,
+) -> str | None:
+    if channel == NotificationChannel.PUSH and channels.push:
+        return _push(profile, row, message, channels.push)
+    if channel == NotificationChannel.TELEGRAM and channels.telegram and profile.telegram_chat_id:
+        return _telegram(profile, profile.telegram_chat_id, message, channels.telegram)
+    return None
+
+
 def deliver(db: Session, row: Notification, now: datetime, *, every_channel: bool = False) -> None:
     """Send one notification to its channels, and record the outcome. No commit.
 
-    ``every_channel`` sends to each connected channel, not only the first that works.
+    It goes to each connected channel the person chose (open issue 7). When none of
+    them took it (failed, or not connected), the first other connected channel that
+    works does. A person who chose none gets it only in the center, and by email for
+    the kinds that email. ``every_channel`` sends to each connected channel, chosen or
+    not (the test message).
     """
     channels = channel_config.get_channels()
     record: dict[str, Any] = dict(row.delivery or {})
@@ -358,17 +402,22 @@ def deliver(db: Session, row: Notification, now: datetime, *, every_channel: boo
         raise Unreadable from error
     retry = False
     if not any(record.get(channel) == "sent" for channel in DEVICE_CHANNELS):
-        for channel in connected(profile, channels):
-            if channel == NotificationChannel.PUSH and channels.push:
-                outcome = _push(profile, row, message, channels.push)
-            elif channels.telegram and profile.telegram_chat_id:
-                outcome = _telegram(profile, profile.telegram_chat_id, message, channels.telegram)
-            else:
-                continue
-            record[channel.value] = outcome
-            if outcome == "sent" and not every_channel:
+        reachable = connected(profile, channels)
+        wanted = list(DEVICE_CHANNELS) if every_channel else chosen_channels(profile)
+        first = [channel for channel in reachable if channel in wanted]
+        # Only for a person who chose a channel: none chosen means none.
+        fallback = [channel for channel in reachable if channel not in first] if wanted else []
+        for channel in first:
+            outcome = _send(profile, row, message, channel, channels)
+            if outcome is not None:
+                record[channel.value] = outcome
+        for channel in fallback:
+            if any(record.get(c) == "sent" for c in DEVICE_CHANNELS):
                 break
-        else:
+            outcome = _send(profile, row, message, channel, channels)
+            if outcome is not None:
+                record[channel.value] = outcome
+        if not any(record.get(channel) == "sent" for channel in DEVICE_CHANNELS):
             retry = any(record.get(channel) == "failed" for channel in DEVICE_CHANNELS)
     template = message.kind.email
     device_sent = any(record.get(channel) == "sent" for channel in DEVICE_CHANNELS)

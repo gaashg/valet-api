@@ -110,7 +110,11 @@ def mark_read(body: ReadIn, caller: CurrentCaller, db: DbSession, now: Now) -> U
 
 
 class NotificationSettingsOut(BaseModel):
+    # Only orders the fallback now: every notification goes to each channel in
+    # ``channels`` (open issue 7). Kept for the web app before it.
     preferred_channel: NotificationChannel
+    # The channels the person chose. Every channel until the person chooses.
+    channels: list[NotificationChannel]
     # The optional notifications (design 10.2).
     spot_booked: bool
     spot_vacated: bool
@@ -132,6 +136,7 @@ class NotificationSettingsOut(BaseModel):
 
 class NotificationSettingsIn(BaseModel):
     preferred_channel: NotificationChannel | None = None
+    channels: list[NotificationChannel] | None = Field(default=None, max_length=2)
     spot_booked: bool | None = None
     spot_vacated: bool | None = None
     guest_vacated: bool | None = None
@@ -149,6 +154,7 @@ def _settings(db: DbSession, caller: CurrentCaller, now: datetime) -> Notificati
     asked = parking_requests.request_prefs(profile, building)
     return NotificationSettingsOut(
         preferred_channel=profile.preferred_channel,
+        channels=service.chosen_channels(profile),
         spot_booked=prefs["spot_booked"],
         spot_vacated=prefs["spot_vacated"],
         guest_vacated=prefs["guest_vacated"],
@@ -180,6 +186,8 @@ def change_settings(
     profile = caller.profile
     if body.preferred_channel is not None:
         profile.preferred_channel = body.preferred_channel
+    if body.channels is not None:
+        service.choose_channels(profile, body.channels)
     changes = body.model_dump(include=set(service.DEFAULT_PREFS), exclude_none=True)
     building = parking_requests.home_building(db, caller.user_id)
     changes |= parking_requests.pref_changes(
@@ -264,6 +272,7 @@ def add_push(
     if channel_config.get_channels().push is None:
         raise ApiError(503, "CHANNEL_UNAVAILABLE")
     service.add_push_subscription(caller.profile, body.endpoint, body.keys.p256dh, body.keys.auth)
+    service.channel_connected(caller.profile, NotificationChannel.PUSH)
     db.commit()
     return _settings(db, caller, now)
 

@@ -110,6 +110,7 @@ Notifications:
 - `notify()` writes the row in the action's transaction. The route calls `send_pending(db, now)` after its commit. The tick sends what that missed, and retries.
 - Never send from inside a transaction, and never let sending fail a request.
 - A channel without its settings is off (`get_channels()`). Tests always use `tests/fake_channels.py`.
+- Each person chooses channels (`chosen_channels()`, `channels` in `notification_prefs`; missing means all). A notification goes to each chosen one that is connected; if none sends, to one other connected channel. Connecting a channel calls `channel_connected()`, which chooses it.
 
 CI is `.github/workflows/ci.yml`: ruff, then pytest against PostgreSQL 17. Dependabot (`.github/dependabot.yml`) opens weekly update pull requests for uv and the actions. `.github/workflows/backup.yml` is the weekly encrypted backup of production (`ops/backup.md`). The web repo's CI checks out this repo's `main` to check its generated API types, so an API change that alters `/api/openapi.json` needs `npm run gen:api` in the web repo.
 

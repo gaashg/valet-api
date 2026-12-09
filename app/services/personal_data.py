@@ -123,6 +123,7 @@ class ExportProfile(BaseModel):
     email: str
     theme: str
     preferred_channel: str
+    channels: list[str]
     notification_prefs: dict[str, bool]
     push_devices: int
     telegram_connected: bool
@@ -257,6 +258,7 @@ def _profile(profile: Profile) -> ExportProfile:
         email=profile.email,
         theme=profile.theme,
         preferred_channel=profile.preferred_channel,
+        channels=[c.value for c in notifications.chosen_channels(profile)],
         notification_prefs=notifications.prefs_of(profile),
         push_devices=len(profile.push_subscriptions or []),
         telegram_connected=profile.telegram_chat_id is not None,

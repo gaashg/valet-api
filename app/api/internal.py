@@ -285,6 +285,7 @@ def telegram_update(update: TelegramUpdate, db: DbSession, now: Now) -> dict[str
         return {"ok": True}
     if profile.preferred_channel != NotificationChannel.TELEGRAM and not profile.push_subscriptions:
         profile.preferred_channel = NotificationChannel.TELEGRAM
+    notifications.channel_connected(profile, NotificationChannel.TELEGRAM)
     db.commit()
     bot.send(chat_id, TELEGRAM["linked"])
     return {"ok": True}

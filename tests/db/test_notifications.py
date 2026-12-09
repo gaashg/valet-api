@@ -23,7 +23,7 @@ import sqlalchemy as sa
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
-from app.models import Building, Profile, Spot
+from app.models import Building, Notification, Profile, Spot
 from app.models.enums import MemberStatus
 from app.services import notifications
 from app.services.notifications import OUTBOX, notify
@@ -333,7 +333,49 @@ def test_the_largest_push_fits_one_message() -> None:
     assert json.loads(payload)["body"].endswith("…")
 
 
-def test_only_the_preferred_channel_when_it_works(
+def _cancel_for_booker(client: TestClient, db: Session, people: dict, spots: list[Spot]) -> None:
+    free(db, spots[0], at(10), at(12))
+    booking_id = book(client, people["booker"], spots[0], at(10), at(12))
+    owner_cancels(client, people["owner7"], booking_id)
+
+
+def _choose(client: TestClient, user: Profile, channels: list[str]) -> dict:
+    response = client.patch(
+        "/api/profile/notifications", json={"channels": channels}, headers=bearer(user.user_id)
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def _cancelled(db: Session) -> Notification:
+    [row] = [r for r in rows(db) if r.kind == "booking_cancelled"]
+    return row
+
+
+def test_every_chosen_channel_gets_it(
+    client: TestClient,
+    clock: Clock,
+    db: Session,
+    people: dict,
+    spots: list[Spot],
+    channels: FakeChannels,
+) -> None:
+    """Open issue 7: each chosen channel, not only the first that works. Until the person
+    chooses, every channel is chosen."""
+    device = subscribe(client, people["booker"])
+    connect_telegram(db, people["booker"], "555")
+    _cancel_for_booker(client, db, people, spots)
+    assert len(channels.push_service.to(device)) == 1
+    assert len(channels.telegram_api.to("555")) == 1
+    assert _cancelled(db).delivery == {
+        "push": "sent",
+        "telegram": "sent",
+        "tries": 1,
+        "state": "done",
+    }
+
+
+def test_only_the_chosen_channels(
     client: TestClient,
     clock: Clock,
     db: Session,
@@ -343,11 +385,79 @@ def test_only_the_preferred_channel_when_it_works(
 ) -> None:
     device = subscribe(client, people["booker"])
     connect_telegram(db, people["booker"], "555")
-    free(db, spots[0], at(10), at(12))
-    booking_id = book(client, people["booker"], spots[0], at(10), at(12))
-    owner_cancels(client, people["owner7"], booking_id)
+    assert _choose(client, people["booker"], ["telegram", "telegram"])["channels"] == ["telegram"]
+    _cancel_for_booker(client, db, people, spots)
+    assert channels.push_service.to(device) == []
+    assert len(channels.telegram_api.to("555")) == 1
+
+
+def test_another_connected_channel_when_the_chosen_ones_fail(
+    client: TestClient,
+    clock: Clock,
+    db: Session,
+    people: dict,
+    spots: list[Spot],
+    channels: FakeChannels,
+) -> None:
+    device = subscribe(client, people["booker"])
+    connect_telegram(db, people["booker"], "555")
+    _choose(client, people["booker"], ["push"])
+    channels.push_service.status[device.endpoint] = 503
+    _cancel_for_booker(client, db, people, spots)
+    assert len(channels.telegram_api.to("555")) == 1
+    assert _cancelled(db).delivery == {
+        "push": "failed",
+        "telegram": "sent",
+        "tries": 1,
+        "state": "done",
+    }
+
+
+def test_a_chosen_channel_that_is_not_connected_falls_back(
+    client: TestClient,
+    clock: Clock,
+    db: Session,
+    people: dict,
+    spots: list[Spot],
+    channels: FakeChannels,
+) -> None:
+    device = subscribe(client, people["booker"])
+    _choose(client, people["booker"], ["telegram"])
+    _cancel_for_booker(client, db, people, spots)
     assert len(channels.push_service.to(device)) == 1
+
+
+def test_no_channel_chosen_means_only_the_center(
+    client: TestClient,
+    clock: Clock,
+    db: Session,
+    people: dict,
+    spots: list[Spot],
+    channels: FakeChannels,
+) -> None:
+    device = subscribe(client, people["booker"])
+    connect_telegram(db, people["booker"], "555")
+    assert _choose(client, people["booker"], [])["channels"] == []
+    _cancel_for_booker(client, db, people, spots)
+    assert channels.push_service.to(device) == []
     assert channels.telegram_api.to("555") == []
+    assert _cancelled(db).delivery == {"tries": 1, "state": "done"}
+    assert "booking_cancelled" in kinds(client, people["booker"])
+
+    # The test message still goes to every connected channel (design 10.4).
+    response = client.post(
+        "/api/profile/notifications/test", headers=bearer(people["booker"].user_id)
+    )
+    assert response.json() == {"push": "sent", "telegram": "sent"}
+
+
+def test_a_channel_connected_is_chosen_at_once(
+    client: TestClient, clock: Clock, db: Session, people: dict, channels: FakeChannels
+) -> None:
+    _choose(client, people["booker"], [])
+    subscribe(client, people["booker"])
+    response = client.get("/api/profile/notifications", headers=bearer(people["booker"].user_id))
+    assert response.json()["channels"] == ["push"]
 
 
 def test_a_failed_send_is_retried_by_the_tick(
@@ -643,6 +753,7 @@ def test_settings_defaults(client: TestClient, people: dict, channels: FakeChann
     response = client.get("/api/profile/notifications", headers=bearer(people["booker"].user_id))
     assert response.json() == {
         "preferred_channel": "push",
+        "channels": ["push", "telegram"],
         "spot_booked": True,
         "spot_vacated": False,
         "guest_vacated": False,
