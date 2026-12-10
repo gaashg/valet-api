@@ -76,6 +76,7 @@ KINDS: dict[str, Kind] = {
     "spot_booked": Kind(url="/my-spot", quiet=True),
     "booking_cancelled": Kind(url="/search"),
     "spot_booking_cancelled": Kind(url="/my-spot"),
+    "spot_booking_undone": Kind(url="/my-spot", quiet=True),
     "join_request": Kind(url="/admin/members"),
     "member_approved": Kind(url="/", email="member_approved"),
     "test": Kind(url="/settings"),

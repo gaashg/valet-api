@@ -229,7 +229,8 @@ def my_bookings(member: ActiveMember, db: DbSession, now: Now) -> MyBookingsOut:
 def cancel(
     booking_id: uuid.UUID, body: CancelIn, member: ActiveMember, db: DbSession, now: Now
 ) -> BookingOut:
-    """Cancel before the start. The booker cancels freely.
+    """Cancel before the start. The booker cancels freely, and within 30 seconds of
+    booking may cancel one that has started too (the undo toast).
 
     An owner of the spot must give a reason, and the booking's time also leaves the
     owner's availability.

@@ -192,6 +192,22 @@ def notify_spot_booked(db: Session, booking: Booking, spot: Spot, now: datetime)
             )
 
 
+def notify_booking_undone(db: Session, booking: Booking, spot: Spot, now: datetime) -> None:
+    """The booker undid a booking right after making it (open issue 19): whoever was
+    told of it by ``notify_spot_booked`` hears it is off."""
+    content = {"spot": spot.number, **_period(booking)}
+    for profile in _profiles(db, active_residents_of(db, spot) - {booking.user_id}):
+        if prefs_of(profile)["spot_booked"]:
+            notify(
+                db,
+                profile.user_id,
+                "spot_booking_undone",
+                content,
+                building_id=booking.building_id,
+                now=now,
+            )
+
+
 def notify_spot_vacated(db: Session, booking: Booking, spot: Spot, now: datetime) -> None:
     """ "החנייה שלי התפנתה" (design 7.7 item 4), to residents who turned it on."""
     content = {"spot": spot.number, "ended": now.isoformat()}

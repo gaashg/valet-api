@@ -728,6 +728,7 @@ def offer(
         for_guest=request.for_guests,
         request_id=request.id,
         client_key=client_key,
+        created_at=now,
     )
     try:
         with db.begin_nested():

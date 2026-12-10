@@ -99,6 +99,31 @@ def test_booking_tells_the_owner_quietly_and_without_names(
     assert kinds(client, people["booker"]) == []
 
 
+def test_an_undo_tells_the_owner_who_heard_of_the_booking(
+    client: TestClient,
+    clock: Clock,
+    db: Session,
+    people: dict,
+    spots: list[Spot],
+    channels: FakeChannels,
+) -> None:
+    """Open issue 19: "לבטל" right after booking."""
+    device = subscribe(client, people["owner7"])
+    free(db, spots[0], at(10), at(12))
+    booker = bearer(people["booker"].user_id)
+    booking_id = book(client, people["booker"], spots[0], at(10), at(12))
+    clock.now += timedelta(seconds=5)
+    response = client.post(f"/api/bookings/{booking_id}/cancel", json={}, headers=booker)
+    assert response.status_code == 200, response.text
+
+    _, undone = channels.push_service.to(device)
+    assert undone["title"] == "ההזמנה של חנייה 7 בוטלה"
+    assert undone["body"] == "היום 12:00–14:00. היא בוטלה מיד אחרי שנעשתה, והחנייה פנויה שוב."
+    assert undone["silent"] is True
+    assert kinds(client, people["owner7"]) == ["spot_booking_undone", "spot_booked"]
+    assert kinds(client, people["booker"]) == []
+
+
 def test_the_owner_may_turn_off_spot_booked(
     client: TestClient, clock: Clock, db: Session, people: dict, spots: list[Spot]
 ) -> None:
@@ -212,6 +237,7 @@ def test_the_booker_cancelling_tells_no_one(
 ) -> None:
     free(db, spots[0], at(10), at(12))
     booking_id = book(client, people["booker"], spots[0], at(10), at(12))
+    clock.now += timedelta(seconds=31)  # past the undo (open issue 19)
     response = client.post(
         f"/api/bookings/{booking_id}/cancel", json={}, headers=bearer(people["booker"].user_id)
     )

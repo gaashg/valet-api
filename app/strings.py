@@ -242,6 +242,10 @@ NOTIFICATIONS: dict[str, dict[str, str]] = {
         "title": "הוועד ביטל הזמנה של חנייה {spot}",
         "body": "{when}. {reason}",
     },
+    "spot_booking_undone": {
+        "title": "ההזמנה של חנייה {spot} בוטלה",
+        "body": "{when}. היא בוטלה מיד אחרי שנעשתה, והחנייה פנויה שוב.",
+    },
     "join_request": {
         "title": "בקשת הצטרפות חדשה ממתינה לאישור",
         "body": "אפשר לאשר אותה במסך הדיירים.",

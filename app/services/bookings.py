@@ -60,6 +60,10 @@ from app.timeslots import SLOT, Interval, ceil_slot, floor_slot, local_to_utc
 EXCLUSION_VIOLATION = "23P01"
 MAX_QUANTITY = 20
 HISTORY = timedelta(days=30)  # how far back the booking lists go
+# "לבטל" in the toast after booking (design 11.1.6, open issue 19): the booker may cancel
+# this soon after booking, even once it has started. The toast shows for 5 seconds, but a
+# pointer or focus holds it (web CR-22), and the call may be slow.
+UNDO_WINDOW = timedelta(seconds=30)
 
 
 def is_exclusion_violation(error: sa.exc.IntegrityError) -> bool:
@@ -234,6 +238,7 @@ def book(
             for_guest=request.for_guest,
             request_id=request.request_id,
             client_key=request.client_key,
+            created_at=now,  # the app's clock, for UNDO_WINDOW
         )
         try:
             with db.begin_nested():
@@ -304,7 +309,9 @@ def cancel(
 ) -> Booking:
     """Cancel a booking that hasn't started (design 7.6 item 6, 7.5 item 5, 7.2 item 5).
 
-    - The booker cancels freely. No reason is asked.
+    - The booker cancels freely. No reason is asked. Within UNDO_WINDOW of booking, the
+      booker may cancel one that has started too (the undo toast), and the spot's
+      residents who heard of the booking hear it is off.
     - An owner of the spot must give a reason. The booking's time is also taken out of
       the owner's availability, since the owner needs the spot.
     - A building admin must give a reason, and the action goes to the audit log.
@@ -319,11 +326,14 @@ def cancel(
     if not is_open(booking):
         raise ApiError(409, "BOOKING_CLOSED")
     period = Interval.of(booking.period)
-    if period.start <= now:
+    undo = is_booker and now - booking.created_at <= UNDO_WINDOW
+    if period.start <= now and not undo:
         raise ApiError(409, "BOOKING_STARTED")
 
     if is_booker:
         cancel_booking(booking, CancelReason.BOOKER, now)
+        if undo:
+            notifications.notify_booking_undone(db, booking, spot, now)
     else:
         if reason is None:
             raise ApiError(422, "REASON_REQUIRED")

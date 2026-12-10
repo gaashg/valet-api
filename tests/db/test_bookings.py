@@ -529,6 +529,40 @@ def test_a_started_booking_is_not_cancelled(
     )
 
 
+def test_the_booker_undoes_a_booking_that_has_started_within_30_seconds(
+    client: TestClient, clock: Clock, db: Session, people: dict, spots: list[Spot]
+) -> None:
+    """The undo toast after booking (design 11.1.6, open issue 19)."""
+    clock.now = at(9)
+    free(db, spots[0], at(8), at(12))
+    booking = booked_id(book(client, people["booker"], at(9), at(10), spots[0]))
+    assert stored(db, booking).status == BookingStatus.ACTIVE
+    # The owner gets no such grace.
+    owner = act(client, people["owner7"], booking, "cancel", reason="other")
+    assert error(owner) == (409, "BOOKING_STARTED")
+
+    clock.now = at(9) + timedelta(seconds=30)
+    response = act(client, people["booker"], booking, "cancel")
+    assert response.status_code == 200, response.text
+    assert (response.json()["status"], response.json()["cancel_reason"]) == (
+        "cancelled",
+        "booker",
+    )
+    assert windows(db, spots[0]) == [Interval(at(8), at(12))]
+    assert book(client, people["neighbour"], at(9), at(10), spots[0]).status_code == 200
+
+
+def test_after_30_seconds_a_started_booking_is_not_undone(
+    client: TestClient, clock: Clock, db: Session, people: dict, spots: list[Spot]
+) -> None:
+    clock.now = at(9)
+    free(db, spots[0], at(8), at(12))
+    booking = booked_id(book(client, people["booker"], at(9), at(10), spots[0]))
+    clock.now = at(9) + timedelta(seconds=31)
+    assert error(act(client, people["booker"], booking, "cancel")) == (409, "BOOKING_STARTED")
+    assert stored(db, booking).status == BookingStatus.ACTIVE
+
+
 def test_the_owner_cancels_with_a_reason_and_takes_the_time_back(
     client: TestClient, clock: Clock, db: Session, people: dict, spots: list[Spot], booking: str
 ) -> None:
