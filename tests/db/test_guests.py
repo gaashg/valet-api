@@ -17,6 +17,7 @@ import hashlib
 import json
 import secrets
 import threading
+import uuid
 from collections import Counter
 from datetime import datetime, timedelta
 
@@ -278,9 +279,8 @@ def test_the_page_counts_visits_not_refreshes(
     assert moment(made["first_opened_at"]) == at(6)
 
 
-def test_the_plan_numbers_only_the_links_spots(
-    client: TestClient, db: Session, building: Building, people, spots, storage, two_for_a_guest
-) -> None:
+def mark_plan(db: Session, building: Building, spots: list[Spot], storage: FakeStorage) -> None:
+    """One plan, floor -1, with every spot marked on it."""
     plan = ParkingMap(
         building_id=building.id, floor="-1", image_path="b/p.png", width=800, height=600
     )
@@ -291,6 +291,12 @@ def test_the_plan_numbers_only_the_links_spots(
         spot.map_id = plan.id
         spot.map_polygon = [[0.1 * n, 0.1], [0.1 * n + 0.05, 0.1], [0.1 * n + 0.05, 0.2]]
     db.commit()
+
+
+def test_the_plan_numbers_only_the_links_spots(
+    client: TestClient, db: Session, building: Building, people, spots, storage, two_for_a_guest
+) -> None:
+    mark_plan(db, building, spots, storage)
     token = share(client, people["booker"], two_for_a_guest[0])["token"]
 
     assert view(client, token)["plans"] == []  # a refresh skips the plans
@@ -304,6 +310,77 @@ def test_the_plan_numbers_only_the_links_spots(
     )
     [sign] = [c for c in storage.calls if "/object/sign/" in c.url.path]
     assert json.loads(sign.content)["expiresIn"] == 600
+
+
+# --- the plan on the booking confirmation (design 7.6 item 5) -------------------------
+
+
+def booking_plans(client: TestClient, user: Profile, *booking_ids: str):
+    return client.get(
+        "/api/bookings/plans",
+        params={"booking_id": list(booking_ids)},
+        headers=bearer(user.user_id),
+    )
+
+
+def test_the_booker_sees_the_plan_with_only_the_booked_spots_numbered(
+    client: TestClient, db: Session, building: Building, people, spots, storage, two_for_a_guest
+) -> None:
+    mark_plan(db, building, spots, storage)
+
+    response = booking_plans(client, people["booker"], *two_for_a_guest)
+
+    assert response.status_code == 200, response.text
+    [shown] = response.json()
+    assert (shown["floor"], shown["width"], shown["height"]) == ("-1", 800, 600)
+    assert shown["image_url"].endswith("b/p.png?token=t")
+    numbered = [(s["booking_id"], s["number"]) for s in shown["spots"]]
+    assert sorted(numbered, key=str) == sorted(
+        [(two_for_a_guest[0], "7"), (two_for_a_guest[1], "12"), (None, None)], key=str
+    )
+    for secret in ("כהן", "לוי", "מזרחי", "@example.org", "+972"):
+        assert secret not in response.text
+
+
+def test_no_one_else_gets_the_plan_of_a_booking(
+    client: TestClient, db: Session, building: Building, people, spots, storage, two_for_a_guest
+) -> None:
+    mark_plan(db, building, spots, storage)
+    # The spot's owner and a neighbour get the same answer as for a booking that doesn't
+    # exist, and one stranger's id among the booker's own spoils the whole call.
+    for who in ("owner7", "owner12", "admin"):
+        response = booking_plans(client, people[who], two_for_a_guest[0])
+        assert error(response) == (404, "BOOKING_NOT_FOUND")
+    stranger = str(uuid.uuid4())
+    response = booking_plans(client, people["booker"], two_for_a_guest[0], stranger)
+    assert error(response) == (404, "BOOKING_NOT_FOUND")
+    response = client.get("/api/bookings/plans", headers=bearer(people["booker"].user_id))
+    assert response.status_code == 422
+
+
+def test_a_cancelled_booking_leaves_the_plan(
+    client: TestClient, db: Session, building: Building, people, spots, storage, two_for_a_guest
+) -> None:
+    mark_plan(db, building, spots, storage)
+    response = client.post(
+        f"/api/bookings/{two_for_a_guest[1]}/cancel",
+        json={},
+        headers=bearer(people["booker"].user_id),
+    )
+    assert response.status_code == 200, response.text
+
+    [shown] = booking_plans(client, people["booker"], *two_for_a_guest).json()
+
+    numbered = [s["number"] for s in shown["spots"] if s["number"]]
+    assert numbered == ["7"]
+
+
+def test_spots_not_marked_on_a_plan_have_none(
+    client: TestClient, people, storage, two_for_a_guest
+) -> None:
+    response = booking_plans(client, people["booker"], *two_for_a_guest)
+    assert response.status_code == 200, response.text
+    assert response.json() == []
 
 
 # --- "חניתי כאן" -------------------------------------------------------------------------

@@ -21,6 +21,7 @@ import sqlalchemy as sa
 from fastapi import APIRouter, Query
 from pydantic import AwareDatetime, BaseModel, Field, model_validator
 
+from app.api.guests import PlanOut, Storage, plans_out
 from app.api.idempotency import ClientKey
 from app.api.reasons import ChosenReason
 from app.auth.access import ActiveMember, BuildingAdmin, DbSession
@@ -29,6 +30,7 @@ from app.models import Booking, GuestPass, Profile, Spot
 from app.models.enums import BookingStatus
 from app.services import bookings as service
 from app.services import notifications
+from app.services import plans as plan_service
 from app.timeslots import Interval, Now
 
 router = APIRouter(prefix="/bookings", tags=["bookings"])
@@ -219,6 +221,20 @@ def my_bookings(member: ActiveMember, db: DbSession, now: Now) -> MyBookingsOut:
     items = service.my_bookings(db, member.building, member.user_id, now)
     live = _live_passes(db, [item.booking for item in items], now)
     return MyBookingsOut(bookings=[_mine(item, live) for item in items])
+
+
+@router.get("/plans", response_model=list[PlanOut], responses=error_responses(401, 403, 404, 422))
+def booking_plans(
+    booking_id: Annotated[list[uuid.UUID], Query(min_length=1, max_length=service.MAX_QUANTITY)],
+    member: ActiveMember,
+    db: DbSession,
+    storage: Storage,
+) -> list[PlanOut]:
+    """The plan of each floor with one of my open bookings, their spots marked with the
+    number (design 7.6 item 5). Other spots are outlines only. 404 BOOKING_NOT_FOUND if
+    any id isn't my booking. Empty when the spots aren't marked on a plan."""
+    found = plan_service.my_booking_plans(db, member.building, member.user_id, booking_id)
+    return plans_out(found, storage)
 
 
 @router.post(

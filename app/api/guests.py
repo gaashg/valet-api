@@ -27,6 +27,7 @@ from app.errors import ApiError, error_responses
 from app.ratelimit import count_pass_failure, limit_pass_requests
 from app.services import guests as service
 from app.services import notifications
+from app.services.plans import Plan
 from app.storage import StorageClient, StorageUnavailable, get_storage
 from app.timeslots import Now
 
@@ -197,7 +198,8 @@ class ClaimOut(BaseModel):
     view: GuestViewOut
 
 
-def _plans_out(plans: list[service.Plan], storage: StorageClient | None) -> list[PlanOut]:
+def plans_out(plans: list[Plan], storage: StorageClient | None) -> list[PlanOut]:
+    """The plans with a signed link to each image (10 minutes)."""
     links: dict[str, str] = {}
     if plans and storage is not None:
         try:
@@ -228,7 +230,7 @@ def _view_out(view: service.GuestView, storage: StorageClient | None = None) -> 
         instructions=view.instructions,
         address=view.address,
         spots=[GuestSpotOut(**vars(spot)) for spot in view.spots],
-        plans=_plans_out(view.plans, storage),
+        plans=plans_out(view.plans, storage),
     )
 
 

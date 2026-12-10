@@ -60,6 +60,8 @@ app/
                    ending: reminders and overstay in the tick; occupied: "my spot is
                    taken" reports; parking_requests: asking the building for spots;
                    guests: guest links, "חניתי כאן" and "פיניתי" without an account;
+                   plans: floor plans with booked spots marked, for the guest page
+                   and the booking confirmation;
                    join_requests: asking to join with no account, by an email code;
                    the account is made only when an admin approves (open issue 13);
                    attempts: login, code and auth-email limits, counted in rate_hits;

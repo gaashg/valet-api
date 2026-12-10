@@ -36,10 +36,11 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from app.errors import ApiError
-from app.models import Booking, Building, GuestPass, ParkingMap, Profile, Spot
+from app.models import Booking, Building, GuestPass, Profile, Spot
 from app.models.enums import BLOCKING_BOOKING_STATUSES, BookingActor, BookingStatus
 from app.services import notifications
 from app.services.bookings import MAX_QUANTITY, end_now, first_name, is_open, lock_spots
+from app.services.plans import Plan, plans_of
 from app.services.spots import natural_key
 from app.timeslots import Interval
 
@@ -228,22 +229,6 @@ class GuestSpot:
     can_vacate: bool
 
 
-@dataclass(frozen=True)
-class PlanSpot:
-    polygon: list[tuple[float, float]]
-    booking_id: uuid.UUID | None = None  # set only for the link's own spots
-    number: str | None = None
-
-
-@dataclass(frozen=True)
-class Plan:
-    floor: str
-    image_path: str
-    width: int
-    height: int
-    spots: list[PlanSpot]
-
-
 @dataclass
 class GuestView:
     released: bool = False  # this browser released its spot: show only the thank-you
@@ -282,41 +267,6 @@ def _find(db: Session, token: str, now: datetime) -> _Found:
 def _same_device(booking: Booking, device: bytes | None) -> bool:
     stored = booking.claimed_device_hash
     return device is not None and stored is not None and hmac.compare_digest(stored, device)
-
-
-def _plans(db: Session, rows: list[tuple[Booking, Spot]]) -> list[Plan]:
-    """The plan of each floor with a spot of the link (design 7.10 item 4).
-
-    The link's spots carry their number; every other spot is an outline only, with no
-    number and nothing about who parks there.
-    """
-    map_ids = {spot.map_id for _, spot in rows if spot.map_id and spot.map_polygon}
-    if not map_ids:
-        return []
-    mine = {spot.id: booking.id for booking, spot in rows}
-    plans = []
-    for parking_map in db.scalars(
-        sa.select(ParkingMap).where(ParkingMap.id.in_(map_ids)).order_by(ParkingMap.floor)
-    ):
-        spots = []
-        for spot in db.scalars(sa.select(Spot).where(Spot.map_id == parking_map.id)):
-            if not spot.map_polygon:
-                continue
-            polygon = [(float(x), float(y)) for x, y in spot.map_polygon]
-            if spot.id in mine:
-                spots.append(PlanSpot(polygon, mine[spot.id], spot.number))
-            elif spot.is_active:
-                spots.append(PlanSpot(polygon))
-        plans.append(
-            Plan(
-                parking_map.floor,
-                parking_map.image_path,
-                parking_map.width,
-                parking_map.height,
-                spots,
-            )
-        )
-    return plans
 
 
 def _view(
@@ -365,7 +315,7 @@ def _view(
         instructions=settings.guest_arrival_instructions,
         address=settings.guest_address,
         spots=spots,
-        plans=_plans(db, rows) if plans else [],
+        plans=plans_of(db, rows) if plans else [],
     )
 
 
