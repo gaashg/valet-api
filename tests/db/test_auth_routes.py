@@ -124,7 +124,7 @@ def test_signup_of_a_confirmed_account_sends_nothing(
     client: TestClient, db: Session, gotrue: FakeGoTrue
 ) -> None:
     signed_up(db, gotrue, EMAIL, confirmed=True)
-    response = client.post("/api/auth/signup", json={"email": EMAIL, "password": "x" * 12})
+    response = client.post("/api/auth/signup", json={"email": EMAIL, "password": PASSWORD})
     assert response.status_code == 202
     assert gotrue.emails == []
 
@@ -141,8 +141,18 @@ def test_signup_rejects_weak_or_too_long_password(
 
 
 def test_ten_characters_are_enough(client: TestClient, gotrue: FakeGoTrue) -> None:
-    response = client.post("/api/auth/signup", json={"email": EMAIL, "password": "abcdefghij"})
+    response = client.post("/api/auth/signup", json={"email": EMAIL, "password": "ten-chars!"})
     assert response.status_code == 202
+
+
+@pytest.mark.parametrize("password", ["password1234", "QWERTYUIOP", " 1234567890 "])
+def test_signup_refuses_a_common_password(
+    client: TestClient, db: Session, gotrue: FakeGoTrue, password: str
+) -> None:
+    """ASVS 6.2.11 (open issue 11a): the list ignores case and spaces around."""
+    response = client.post("/api/auth/signup", json={"email": EMAIL, "password": password})
+    assert (response.status_code, code(response)) == (422, "COMMON_PASSWORD")
+    assert gotrue.calls == []
 
 
 @pytest.mark.parametrize("email", ["no-at-sign", "a@b", "@example.org", "a b@example.org"])
@@ -419,6 +429,8 @@ def test_password_reset(client: TestClient, db: Session, gotrue: FakeGoTrue) -> 
 
     short = client.post("/api/auth/password", json={"password": "short"}, headers=headers)
     assert code(short) == "WEAK_PASSWORD"
+    common = client.post("/api/auth/password", json={"password": "iloveyou12"}, headers=headers)
+    assert (common.status_code, code(common)) == (422, "COMMON_PASSWORD")
     same = client.post("/api/auth/password", json={"password": PASSWORD}, headers=headers)
     assert code(same) == "SAME_PASSWORD"
     done = client.post(

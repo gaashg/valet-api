@@ -42,6 +42,7 @@ from app.config import get_settings
 from app.errors import ApiError, error_responses, unauthenticated
 from app.models import Profile
 from app.ratelimit import client_address
+from app.security import common_passwords
 from app.security.runtime import get_email_hasher
 from app.services import attempts, auth_hold, security_events
 from app.services.accounts import MAX_EMAIL_LENGTH, alias_of, clean_email, find_profile
@@ -175,6 +176,8 @@ def _email(raw: str) -> str:
 def _check_new_password(password: str) -> None:
     if len(password) < MIN_PASSWORD_LENGTH or len(password.encode()) > MAX_PASSWORD_BYTES:
         raise ApiError(422, "WEAK_PASSWORD")
+    if common_passwords.is_common(password):  # ASVS 6.2.11 (open issue 11a)
+        raise ApiError(422, "COMMON_PASSWORD")
 
 
 def _unavailable() -> ApiError:

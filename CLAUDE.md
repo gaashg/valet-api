@@ -91,7 +91,8 @@ app/
   db/              engine and session, Base and naming convention, encrypted column types
   models/          the 18 tables (design 5.1's 14, plus rate_hits, security_events,
                    deletion_journal and join_requests), and enums
-  security/        field encryption (AES-GCM), keyrings, email hash
+  security/        field encryption (AES-GCM), keyrings, email hash, and the common
+                   passwords that sign-up and reset refuse (open issue 11a)
 migrations/        Alembic; versions/NNNN_<slug>.py
 ops/               what the admin runs by hand: tick-schedule.sql (pg_cron, once per
                    Supabase project), gmail-cleanup.gs (deletes old sent mail in the

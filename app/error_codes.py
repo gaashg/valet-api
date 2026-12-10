@@ -30,6 +30,7 @@ CODES: dict[str, Code] = {
     "INVALID_LINK": Code((400,), "An email link or one-time code that is wrong or expired."),
     "WEAK_PASSWORD": Code((422,), "A password shorter than 10 characters."),
     "SAME_PASSWORD": Code((422,), "A new password equal to the current one."),
+    "COMMON_PASSWORD": Code((422,), "A password on the common-password list (open issue 11a)."),
     "RESET_LINK_REQUIRED": Code((403,), "Setting a password without a fresh reset session."),
     "INVALID_EMAIL": Code((422,), "An email address that can't be valid."),
     "MFA_REQUIRED": Code((403,), "An admin's request without two-factor (aal2), or MFA not set."),
