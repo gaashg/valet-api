@@ -227,6 +227,7 @@ def test_reapply_deletions_after_a_restore(
     gotrue: FakeGoTrue,
     tmp_path,
     capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The restored database still has owner7 (deleted after the backup, as the Telegram
     line says) and owner12 (in this database's own journal). Both go again, and no one
@@ -239,6 +240,8 @@ def test_reapply_deletions_after_a_restore(
         people["system"],
     )
     gone7, gone12, admin_id = owner7.user_id, owner12.user_id, system.user_id
+    # The command reads the real clock; pin it, so the booking stays in the future.
+    monkeypatch.setattr("app.cli.utc_now", lambda: at(1))
     free(db, spot7, at(10), at(12))
     later = book(client, booker, spot7, at(10), at(12))
     deletion_journal.record(db, owner12.user_id, at(0))

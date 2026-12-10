@@ -36,7 +36,7 @@ app/
                    gen-vapid-keys, telegram-set-webhook, ...), key rotation
                    (reencrypt-fields, rehash-emails), the kill switch
                    (end-all-sessions, ../docs/incident-procedure.md), and
-                   list-deletions and reapply-deletions for a restore (ops/backup.md)
+                   list-deletions and reapply-deletions for a restore
   strings.py       every Hebrew UI string: errors, emails, notifications, bot replies
   privacy.py       PRIVACY_VERSION: the privacy policy version every member must have
                    agreed to (open issue 29). Raise it after the web app's new text is live
@@ -94,8 +94,8 @@ app/
   security/        field encryption (AES-GCM), keyrings, email hash
 migrations/        Alembic; versions/NNNN_<slug>.py
 ops/               what the admin runs by hand: tick-schedule.sql (pg_cron, once per
-                   Supabase project), backup.md (backup setup, restore and the drill),
-                   gmail-cleanup.gs (deletes old sent mail in the system Gmail)
+                   Supabase project), gmail-cleanup.gs (deletes old sent mail in the
+                   system Gmail)
 vercel.json        the region (fra1, next to the database) and the daily keepalive cron
 devtools/          local-only helpers: portable PostgreSQL, the license header tool,
                    e2e_server.py (the real API for the web app's Playwright tests, with
@@ -121,7 +121,7 @@ Notifications:
 - A channel without its settings is off (`get_channels()`). Tests always use `tests/fake_channels.py`.
 - Each person chooses channels (`chosen_channels()`, `channels` in `notification_prefs`; missing means all). A notification goes to each chosen one that is connected; if none sends, to one other connected channel. Connecting a channel calls `channel_connected()`, which chooses it.
 
-CI is `.github/workflows/ci.yml`: ruff, then pytest against PostgreSQL 17. Dependabot (`.github/dependabot.yml`) opens weekly update pull requests for uv and the actions. `.github/workflows/backup.yml` is the weekly encrypted backup of production (`ops/backup.md`). The web repo's CI checks out this repo's `main` to check its generated API types, so an API change that alters `/api/openapi.json` needs `npm run gen:api` in the web repo.
+CI is `.github/workflows/ci.yml`: ruff, then pytest against PostgreSQL 17. Dependabot (`.github/dependabot.yml`) opens weekly update pull requests for uv and the actions. The weekly encrypted backup of production, with its setup, restore and drill, is in a private repo, checked out next to this one as `../parking-backup` (open issue 15). Its drill and restore run the app's tools from this folder. The web repo's CI checks out this repo's `main` to check its generated API types, so an API change that alters `/api/openapi.json` needs `npm run gen:api` in the web repo.
 
 Spot residents: each entry of `spots.assigned_residents` is `{"user": <id>, "since": <UTC ISO time>}`, or a plain id string from before CR-23, read as "always". Write them only through `app/services/spots.py` (`assign`, `set_residents`), which keeps the time of a resident who stays.
 

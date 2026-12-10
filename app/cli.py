@@ -240,9 +240,9 @@ def list_deletions(db: Session) -> str:
 
 
 def reapply_deletions(db: Session, text: str, gotrue: Callable[[], GoTrueClient]) -> str:
-    """After a restore (``ops/backup.md``): delete again the ids in ``text`` (the output
-    of list-deletions, or the Telegram lines pasted into a file) and those in this
-    database's journal. No one is notified. Safe to run again."""
+    """After a restore (its steps live with the backup, in a private repo): delete again
+    the ids in ``text`` (the output of list-deletions, or the Telegram lines pasted into a
+    file) and those in this database's journal. No one is notified. Safe to run again."""
     wanted = {uuid.UUID(found) for found in UUID_PATTERN.findall(text)}
     wanted |= set(deletion_journal.ids(db))
     try:

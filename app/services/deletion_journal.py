@@ -13,7 +13,8 @@ deletion (``delete_account``, and retention's ``remove_departed`` and ``remove_o
 writes a row here, and the tick sends the system admin one Telegram line for it:
 ``deleted: <id> <yyyy-mm-dd>``, with no name, building or reason. The table covers a
 restore while the database still exists; the Telegram lines cover a lost database.
-``python -m app.cli reapply-deletions`` takes both (``ops/backup.md``).
+``python -m app.cli reapply-deletions`` takes both (the restore steps live with the
+backup, in a private repo).
 
 A send that fails doesn't touch the deletion. The row stays unsent, the tick tries again,
 and the first failure writes a security event, which alerts the system admin.
