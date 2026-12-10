@@ -8,6 +8,11 @@ The browser talks only to this server.
 See `CLAUDE.md` for commands and conventions. The web app is
 [valet-web](https://github.com/gaashg/valet-web).
 
+## Contributing
+
+Contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) first: a pull request
+is merged only after you sign the [Contributor License Agreement](CLA.md).
+
 ## License
 
 This project is licensed under the GNU Affero General Public License v3.0
