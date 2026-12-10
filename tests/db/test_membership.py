@@ -968,7 +968,30 @@ def test_list_invites_shows_who_used_them(
     assert sorted(r["state"] for r in rows) == ["expired", "open", "used"]
     [used_row] = [r for r in rows if r["state"] == "used"]
     assert used_row["used_by_name"] == "נועה לוי"
-    assert used_row["spots"] == ["7"]
+    assert used_row["spots"] == ["7"]  # from the encrypted audit entry
+    # Used: the plain ids no longer say who got which spot (open issue 2).
+    db.expire_all()
+    stored = db.scalar(sa.select(Invite).where(Invite.token_hash == hash_token(used)))
+    assert stored is not None and stored.spot_ids == []
+
+
+def test_an_invite_used_before_the_ids_were_cleared_still_lists_its_spots(
+    client: TestClient,
+    db: Session,
+    as_admin: dict[str, str],
+    resident: Profile,
+    spots: list[Spot],
+) -> None:
+    token = token_of(invite(client, as_admin, "add", ["7"]))
+    db.execute(
+        sa.update(Invite)
+        .where(Invite.token_hash == hash_token(token))
+        .values(used_at=datetime.now(UTC), used_by=resident.user_id)
+    )
+    db.commit()
+
+    [row] = client.get("/api/admin/invites", headers=as_admin).json()
+    assert (row["state"], row["spots"]) == ("used", ["7"])
 
 
 def test_an_invite_is_used_once_under_concurrency(

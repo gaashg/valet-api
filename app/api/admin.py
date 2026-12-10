@@ -30,7 +30,7 @@ from app.models.enums import InviteKind, MemberRole, MemberStatus
 from app.services import join_requests, mail_budget, members, notifications
 from app.services.accounts import MAX_EMAIL_LENGTH, clean_email
 from app.services.members import MAX_SPOTS_PER_REQUEST, MemberAction, member_spots
-from app.services.spots import building_spots, spot_numbers
+from app.services.spots import building_spots, natural_key, spot_numbers
 from app.timeslots import Now
 
 log = logging.getLogger(__name__)
@@ -239,6 +239,7 @@ def list_invites(admin: BuildingAdmin, db: DbSession, now: Now) -> list[InviteOu
         for p in db.scalars(sa.select(Profile).where(Profile.user_id.in_(user_ids)))
     }
     spots = building_spots(db, admin.building.id)
+    given = members.used_invite_spots(db, invites)
 
     def state(invite: Invite) -> InviteState:
         if invite.used_at is not None:
@@ -249,7 +250,11 @@ def list_invites(admin: BuildingAdmin, db: DbSession, now: Now) -> list[InviteOu
         InviteOut(
             id=invite.id,
             kind=invite.kind,
-            spots=spot_numbers(members.invite_spots(spots, invite)),
+            # A used invite's ids are cleared (open issue 2); one used before that
+            # still has them.
+            spots=sorted(given[invite.id], key=natural_key)
+            if invite.id in given
+            else spot_numbers(members.invite_spots(spots, invite)),
             state=state(invite),
             created_at=invite.created_at,
             expires_at=invite.expires_at,

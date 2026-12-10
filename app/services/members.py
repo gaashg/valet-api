@@ -27,7 +27,7 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.errors import ApiError
-from app.models import Building, Invite, Profile, Role, Spot
+from app.models import AuditLog, Building, Invite, Profile, Role, Spot
 from app.models.enums import InviteKind, MemberRole, MemberStatus
 from app.services import audit, departure, notifications, parking_requests
 from app.services.spots import (
@@ -337,9 +337,24 @@ def find_open_invite(db: Session, token: str, now: datetime, *, for_update: bool
 
 
 def invite_spots(spots: Iterable[Spot], invite: Invite) -> list[Spot]:
-    """The invite's spots that still exist and are active."""
+    """The invite's spots that still exist and are active. Empty once it is used."""
     wanted = set(invite.spot_ids or [])
     return [spot for spot in spots if spot.id in wanted and spot.is_active]
+
+
+def used_invite_spots(db: Session, invites: Iterable[Invite]) -> dict[uuid.UUID, list[str]]:
+    """The spot numbers each used invite gave, from its encrypted ``invite.accept`` entry."""
+    ids = {str(invite.id): invite.id for invite in invites if invite.used_at is not None}
+    if not ids:
+        return {}
+    entries = db.scalars(
+        sa.select(AuditLog).where(
+            AuditLog.action == "invite.accept",
+            AuditLog.entity == "invite",
+            AuditLog.entity_id.in_(ids),
+        )
+    )
+    return {ids[e.entity_id]: list((e.change or {}).get("spots", [])) for e in entries}
 
 
 def accept_invite(
@@ -411,6 +426,9 @@ def accept_invite(
             "kept_other_spots": len(staying),
         },
     )
+    # With used_by, the ids would say who got which spot, in plain text (open issue 2).
+    # The admin's list reads them from the audit entry above, which is encrypted.
+    invite.spot_ids = []
     return role, building
 
 
