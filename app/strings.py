@@ -15,6 +15,7 @@ where Hebrew allows it (design 11.2).
 
 ERRORS: dict[str, str] = {
     "UNAUTHENTICATED": "צריך להתחבר מחדש.",
+    "SESSION_EXPIRED": "עברו 30 יום מההתחברות, וצריך להתחבר שוב.",
     "INVALID_CREDENTIALS": "המייל או הסיסמה לא נכונים.",
     "EMAIL_NOT_CONFIRMED": "עוד לא אישרת את כתובת המייל. הקישור נשלח אליך במייל.",
     "INVALID_LINK": "הקישור או הקוד לא תקפים, או שפג תוקפם.",
@@ -27,6 +28,8 @@ ERRORS: dict[str, str] = {
     "INVALID_EMAIL": "כתובת המייל לא תקינה.",
     "MFA_REQUIRED": "הפעולה הזו דורשת אימות דו-שלבי.",
     "MFA_INVALID_CODE": "הקוד לא נכון. אפשר לנסות שוב.",
+    "MFA_STALE": "עברו שעתיים מהקוד האחרון. כדי להמשיך בניהול צריך קוד חדש מאפליקציית האימות.",
+    "MFA_FRESH_REQUIRED": "לפעולה הזו צריך קוד חדש מאפליקציית האימות.",
     "NOT_ACTIVE_MEMBER": "החשבון עוד לא פעיל בבניין.",
     "NO_BUILDING": "החשבון לא משויך לבניין.",
     "ADULT_REQUIRED": "המערכת מיועדת לבני 18 ומעלה.",

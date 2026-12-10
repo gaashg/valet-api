@@ -25,7 +25,7 @@ import jwt
 
 from app.auth.gotrue import GoTrueClient
 from app.config import get_settings
-from tests.auth_helpers import make_token
+from tests.auth_helpers import login_amr, make_token
 
 SECRET_KEY = "sb_secret_test"  # matches tests/conftest.py
 TOTP_CODE = "123456"
@@ -66,6 +66,8 @@ class FakeGoTrue:
         self.emails: list[SentEmail] = []
         self.links: list[SentEmail] = []  # made by generate_link, never sent
         self.refresh_tokens: dict[str, str] = {}
+        # A refresh token's session: its "aal" and "amr", which a refresh keeps.
+        self.sessions: dict[str, tuple[str, list[dict[str, Any]]]] = {}
         # Path -> (status, body) or (status, body, headers): the next call to that path
         # fails this way.
         self.fail: dict[str, tuple[Any, ...]] = {}
@@ -146,13 +148,19 @@ class FakeGoTrue:
         claims = jwt.decode(token, options={"verify_signature": False})
         return self.users[claims["sub"]]
 
-    def _session(self, user: FakeUser, aal: str = "aal1") -> httpx.Response:
+    def _session(
+        self, user: FakeUser, aal: str = "aal1", amr: list[dict[str, Any]] | None = None
+    ) -> httpx.Response:
+        """A new session (a login), or the next tokens of one: ``amr`` carries its times."""
         refresh = secrets.token_urlsafe(16)
         self.refresh_tokens[refresh] = user.id
+        if amr is None:
+            amr = login_amr(aal, int(time.time()))
+        self.sessions[refresh] = (aal, amr)
         return httpx.Response(
             200,
             json={
-                "access_token": make_token(uuid.UUID(user.id), aal=aal),
+                "access_token": make_token(uuid.UUID(user.id), aal=aal, amr=amr),
                 "refresh_token": refresh,
                 "token_type": "bearer",
                 "expires_in": 3600,
@@ -231,7 +239,8 @@ class FakeGoTrue:
             user_id = self.refresh_tokens.pop(body["refresh_token"], None)
             if user_id is None:
                 return self._error(400, "refresh_token_not_found")
-            return self._session(self.users[user_id])
+            aal, amr = self.sessions.pop(body["refresh_token"])
+            return self._session(self.users[user_id], aal, amr)
         user = self.user_by_email(body["email"])
         if user is None or user.password is None or user.password != body["password"]:
             return self._error(400, "invalid_credentials")
@@ -282,4 +291,8 @@ class FakeGoTrue:
         if body["code"] != TOTP_CODE:
             return self._error(422, "mfa_verification_failed")
         factor["status"] = "verified"
-        return self._session(user, aal="aal2")
+        # The same session, with the code's time replaced, as Supabase does.
+        token = request.headers["authorization"].removeprefix("Bearer ")
+        amr = jwt.decode(token, options={"verify_signature": False}).get("amr") or []
+        code = {"method": "totp", "timestamp": int(time.time())}
+        return self._session(user, "aal2", [code, *(e for e in amr if e["method"] != "totp")])

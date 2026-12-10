@@ -35,6 +35,9 @@ def make_token(
 ) -> str:
     now = int(time.time())
     payload = {
+        # As Supabase writes it: the password login, and the two-factor code for aal2. Pass
+        # amr=None for a token without it, or a list of your own.
+        "amr": login_amr(aal, now),
         "iss": ISSUER,
         "aud": "authenticated",
         "sub": str(user_id),
@@ -46,6 +49,14 @@ def make_token(
         "is_anonymous": False,
     } | claims
     return jwt.encode({k: v for k, v in payload.items() if v is not None}, key, algorithm)
+
+
+def login_amr(aal: str, at: int, *, mfa_at: int | None = None) -> list[dict[str, Any]]:
+    """The "amr" claim of a session that logged in at ``at``; aal2 adds a code."""
+    amr = [{"method": "password", "timestamp": at}]
+    if aal == "aal2":
+        amr.insert(0, {"method": "totp", "timestamp": at if mfa_at is None else mfa_at})
+    return amr
 
 
 def fake_verifier() -> TokenVerifier:

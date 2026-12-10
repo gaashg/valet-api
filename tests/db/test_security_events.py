@@ -329,9 +329,9 @@ def test_without_a_login_time_the_tokens_own_time_is_compared(
     client: TestClient, engine: sa.Engine, resident: Profile, capsys
 ) -> None:
     run_cli(engine, capsys)
-    issued_before = bearer(resident.user_id, iat=int(time.time()) - 60)
+    issued_before = bearer(resident.user_id, iat=int(time.time()) - 60, amr=None)
     assert client.get("/api/me", headers=issued_before).status_code == 401
-    issued_after = bearer(resident.user_id, iat=int(time.time()) + 5)
+    issued_after = bearer(resident.user_id, iat=int(time.time()) + 5, amr=None)
     assert client.get("/api/me", headers=issued_after).status_code == 200
 
 

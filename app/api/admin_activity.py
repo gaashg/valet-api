@@ -18,7 +18,7 @@ import sqlalchemy as sa
 from fastapi import APIRouter, Query
 from pydantic import BaseModel, StringConstraints
 
-from app.auth.access import BuildingAdmin, DbSession
+from app.auth.access import BuildingAdmin, DbSession, require_fresh_mfa
 from app.errors import error_responses
 from app.models import AuditLog, Profile
 from app.services import building_messages, notifications
@@ -51,7 +51,13 @@ class MessageSentOut(BaseModel):
     responses=error_responses(401, 403, 404, 422, 429),
 )
 def send_message(body: MessageIn, admin: BuildingAdmin, db: DbSession, now: Now) -> MessageSentOut:
-    """A message to one resident or to the whole building, on each one's own channel."""
+    """A message to one resident or to the whole building, on each one's own channel.
+
+    To the whole building, it needs a two-factor code from the last 5 minutes (open issue
+    21): 403 MFA_FRESH_REQUIRED.
+    """
+    if body.user_id is None:
+        require_fresh_mfa(admin.caller.principal)
     count = building_messages.send(db, admin.building, admin.user_id, body.text, body.user_id, now)
     db.commit()
     notifications.send_pending(db, now, limit=SEND_NOW)

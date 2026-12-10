@@ -25,6 +25,7 @@ class Code(NamedTuple):
 CODES: dict[str, Code] = {
     # Signing in and the account (design 6.2, 6.4)
     "UNAUTHENTICATED": Code((401,), "No token, or an expired or revoked one."),
+    "SESSION_EXPIRED": Code((401,), "30 days since the session's login (open issue 21)."),
     "INVALID_CREDENTIALS": Code((401,), "Login with a wrong email or password."),
     "EMAIL_NOT_CONFIRMED": Code((403,), "Login before the email's confirmation link."),
     "INVALID_LINK": Code((400,), "An email link or one-time code that is wrong or expired."),
@@ -35,6 +36,10 @@ CODES: dict[str, Code] = {
     "INVALID_EMAIL": Code((422,), "An email address that can't be valid."),
     "MFA_REQUIRED": Code((403,), "An admin's request without two-factor (aal2), or MFA not set."),
     "MFA_INVALID_CODE": Code((400,), "A wrong two-factor code."),
+    "MFA_STALE": Code((403,), "An admin route, over 2 hours after the last two-factor code."),
+    "MFA_FRESH_REQUIRED": Code(
+        (403,), "An action that needs a two-factor code from the last 5 minutes (open issue 21)."
+    ),
     "ADULT_REQUIRED": Code((422,), "Signing up or agreeing without confirming age 18+ (DR-16)."),
     "CONSENT_REQUIRED": Code((403,), "The caller hasn't agreed to the current privacy policy."),
     "PRIVACY_CHANGED": Code((409,), "Agreeing to a policy version that is no longer current."),

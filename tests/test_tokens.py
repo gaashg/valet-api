@@ -106,3 +106,28 @@ def test_the_login_time_is_the_earliest_in_amr() -> None:
 def test_without_a_login_time_it_is_the_tokens(amr: object) -> None:
     principal = fake_verifier().verify(make_token(USER, amr=amr))
     assert principal.logged_in_at == principal.issued_at
+
+
+def test_the_two_factor_time_is_the_latest_code_in_amr() -> None:
+    amr = [
+        {"method": "totp", "timestamp": 1_800_000_500},
+        {"method": "password", "timestamp": 1_800_000_900},
+        {"method": "mfa/phone", "timestamp": 1_800_000_700},
+        {"method": "totp_like", "timestamp": 1_800_000_999},
+    ]
+    principal = fake_verifier().verify(make_token(USER, aal="aal2", amr=amr))
+    assert principal.mfa_at == 1_800_000_700
+
+
+@pytest.mark.parametrize(
+    "amr",
+    [
+        pytest.param(None, id="none"),
+        pytest.param([{"method": "password", "timestamp": 1_800_000_000}], id="password-only"),
+        pytest.param([{"method": "totp"}], id="no-time"),
+    ],
+)
+def test_without_a_code_time_there_is_none(amr: object) -> None:
+    principal = fake_verifier().verify(make_token(USER, aal="aal2", amr=amr))
+    assert principal.mfa_at is None
+    assert not principal.mfa_within(10**9)

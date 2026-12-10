@@ -20,7 +20,7 @@ from fastapi import APIRouter, Query, Response
 from pydantic import BaseModel, Field, create_model
 
 from app import config
-from app.auth.access import DbSession, SystemAdmin
+from app.auth.access import DbSession, SystemAdmin, require_fresh_mfa
 from app.errors import ApiError, error_responses
 from app.models import (
     RETENTION_KEYS,
@@ -157,7 +157,12 @@ def appoint_admin(
     building_id: uuid.UUID, body: AppointIn, admin: SystemAdmin, db: DbSession, now: Now
 ) -> SystemBuildingOut:
     """Make an existing account a building admin. They join the building if they are not
-    in it yet, and need two-factor login to act as admin."""
+    in it yet, and need two-factor login to act as admin.
+
+    Needs a two-factor code from the last 5 minutes (open issue 21): 403 MFA_FRESH_REQUIRED,
+    before the email is looked up.
+    """
+    require_fresh_mfa(admin.principal)
     building = _building(db, building_id)
     email = clean_email(body.email)
     profile = find_profile(db, email) if email else None

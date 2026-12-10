@@ -56,6 +56,11 @@ def unauthenticated() -> ApiError:
     return ApiError(401, "UNAUTHENTICATED", headers={"WWW-Authenticate": "Bearer"})
 
 
+def session_expired() -> ApiError:
+    """30 days after login (open issue 21). The app logs out, as on any 401."""
+    return ApiError(401, "SESSION_EXPIRED", headers={"WWW-Authenticate": "Bearer"})
+
+
 def error_responses(*statuses: int) -> dict[int | str, dict[str, object]]:
     """For route decorators, so the OpenAPI document shows the error shape."""
     return {status: {"model": ErrorBody} for status in statuses}

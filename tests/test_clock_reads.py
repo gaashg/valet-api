@@ -18,6 +18,7 @@ ALLOWED = {
     # Expiry times checked by outside services (Supabase tokens, the VAPID JWT): these
     # must follow the real clock, not the app's.
     APP / "auth" / "gotrue.py",
+    APP / "auth" / "tokens.py",  # session and two-factor ages (open issue 21)
     APP / "notify" / "webpush.py",
 }
 REAL_CLOCK = re.compile(r"\b(?:datetime\.now|datetime\.utcnow|date\.today|time\.time)\(")

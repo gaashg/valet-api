@@ -29,7 +29,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 
-from app.auth import cookies
+from app.auth import cookies, tokens
 from app.auth.access import CurrentCaller, CurrentPrincipal, DbSession, OptionalPrincipal
 from app.auth.gotrue import (
     AuthServiceError,
@@ -39,7 +39,7 @@ from app.auth.gotrue import (
     get_gotrue,
 )
 from app.config import get_settings
-from app.errors import ApiError, error_responses, unauthenticated
+from app.errors import ApiError, error_responses, session_expired, unauthenticated
 from app.models import Profile
 from app.ratelimit import client_address
 from app.security import common_passwords
@@ -363,7 +363,8 @@ def refresh(
 
     A rate limit is 429 and an outage is 503, so a passing failure keeps the session (web CR-3).
     With X-Session: cookie, the refresh token comes from its cookie (or, once, from the
-    body: a session the app kept before cookies), and a 401 clears the cookies.
+    body: a session the app kept before cookies), and a 401 clears the cookies. A session
+    30 days after its login is ended here too: 401 SESSION_EXPIRED (open issue 21).
     """
     in_cookies = cookies.wants_cookies(request)
     # Another site can't clear them either (Sec-Fetch-Site, app/auth/cookies.py).
@@ -381,6 +382,9 @@ def refresh(
         return _logged_out(clear)
     except AuthServiceUnavailable:
         raise _unavailable() from None
+    if tokens.session_expired(session.access_token):
+        _quietly("logout", gotrue.logout, session.access_token, "local")
+        return _logged_out(clear, session_expired())
     return _answer(session, request, response)
 
 
@@ -392,8 +396,8 @@ def _answer(session: AuthSession, request: Request, response: Response) -> Sessi
     return SessionOut.of(session)
 
 
-def _logged_out(clear: bool) -> Response:
-    error = unauthenticated()
+def _logged_out(clear: bool, error: ApiError | None = None) -> Response:
+    error = error or unauthenticated()
     answer = JSONResponse(error.body().model_dump(), status_code=401, headers=error.headers)
     if clear:
         cookies.clear_session(answer)

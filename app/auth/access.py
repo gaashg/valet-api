@@ -21,6 +21,12 @@ Each route declares the weakest dependency it can work with:
 - ``require_building_admin``: an active building admin who passed two-factor login.
 - ``require_system_admin``: the system admin, who passed two-factor login.
 
+Session lifetimes (open issue 21): any session ends 30 days after login (401
+SESSION_EXPIRED); an admin route needs a two-factor code from the last 2 hours (403
+MFA_STALE); and ``require_fresh_mfa`` asks for one from the last 5 minutes (403
+MFA_FRESH_REQUIRED), for a message to the whole building, appointing an admin and
+removing a resident.
+
 Status and role are read from the database on every request, so a suspended or departed
 resident is cut off at once, even while their access token is still valid.
 """
@@ -36,10 +42,17 @@ from sqlalchemy.orm import Session
 
 from app import privacy
 from app.auth import cookies
-from app.auth.tokens import InvalidToken, KeysUnavailable, Principal, TokenVerifier
+from app.auth.tokens import (
+    FRESH_MFA_SECONDS,
+    MFA_SECONDS,
+    InvalidToken,
+    KeysUnavailable,
+    Principal,
+    TokenVerifier,
+)
 from app.auth.tokens import get_token_verifier as get_token_verifier
 from app.db.session import get_session
-from app.errors import ApiError, unauthenticated
+from app.errors import ApiError, session_expired, unauthenticated
 from app.models import Building, Profile, Role, SystemSetting
 from app.models.enums import MemberRole, MemberStatus
 
@@ -66,6 +79,10 @@ def get_principal(
     except KeysUnavailable:
         raise ApiError(503, "SERVICE_UNAVAILABLE") from None
     request.state.user_id = principal.user_id  # for security events (app/api/watch.py)
+    if principal.session_expired():
+        # 30 days after login, refreshed or not (DR-15). /api/auth/refresh refuses it too,
+        # so the app logs out.
+        raise session_expired()
     return principal
 
 
@@ -223,11 +240,28 @@ def require_active_member(
 ActiveMember = Annotated[Membership, Depends(require_active_member)]
 
 
+def require_recent_mfa(principal: Principal) -> None:
+    """Admin routes: two-factor login, with a code from the last 2 hours (DR-15)."""
+    if not principal.has_mfa:
+        raise ApiError(403, "MFA_REQUIRED")
+    if not principal.mfa_within(MFA_SECONDS):
+        raise ApiError(403, "MFA_STALE")
+
+
+def require_fresh_mfa(principal: Principal) -> None:
+    """The most sensitive actions: a two-factor code from the last 5 minutes (DR-15).
+
+    Called in the route, after the input is checked, so only the action itself asks for
+    a code. The app asks for one, checks it (/api/auth/mfa/verify), and sends again.
+    """
+    if not principal.mfa_within(FRESH_MFA_SECONDS):
+        raise ApiError(403, "MFA_FRESH_REQUIRED")
+
+
 def require_building_admin(member: ActiveMember) -> Membership:
     if not member.is_admin:
         raise ApiError(403, "FORBIDDEN")
-    if not member.caller.principal.has_mfa:
-        raise ApiError(403, "MFA_REQUIRED")
+    require_recent_mfa(member.caller.principal)
     return member
 
 
@@ -237,8 +271,7 @@ BuildingAdmin = Annotated[Membership, Depends(require_building_admin)]
 def require_system_admin(caller: ConsentedCaller) -> Caller:
     if not caller.profile.is_system_admin:
         raise ApiError(403, "FORBIDDEN")
-    if not caller.principal.has_mfa:
-        raise ApiError(403, "MFA_REQUIRED")
+    require_recent_mfa(caller.principal)
     return caller
 
 

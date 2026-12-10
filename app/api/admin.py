@@ -20,7 +20,7 @@ import sqlalchemy as sa
 from fastapi import APIRouter, Depends, Response
 from pydantic import BaseModel, Field
 
-from app.auth.access import BuildingAdmin, DbSession
+from app.auth.access import BuildingAdmin, DbSession, require_fresh_mfa
 from app.auth.gotrue import GoTrueClient, get_gotrue_factory
 from app.errors import ApiError, error_responses
 from app.mail.sender import Mailer, get_mailer
@@ -95,6 +95,10 @@ def list_members(admin: BuildingAdmin, db: DbSession) -> list[MemberOut]:
     return out
 
 
+# Removing a resident and appointing an admin (design review DR-15).
+FRESH_MFA_ACTIONS = frozenset({MemberAction.LEFT, MemberAction.MAKE_ADMIN})
+
+
 @router.post(
     "/members/{user_id}/{action}",
     status_code=204,
@@ -110,10 +114,16 @@ def change_member(
     mailer: Annotated[Mailer, Depends(get_mailer)],
     now: Now,
 ) -> None:
-    """Approve, suspend, mark as left, or reject a pending request."""
+    """Approve, suspend, mark as left, or reject a pending request.
+
+    Marking a resident as left, or making them an admin, needs a two-factor code from the
+    last 5 minutes (open issue 21): 403 MFA_FRESH_REQUIRED.
+    """
     if join_requests.find(db, admin.building.id, user_id) is not None:
         _answer_request(db, gotrue, mailer, admin, user_id, action, now)
         return
+    if action in FRESH_MFA_ACTIONS:
+        require_fresh_mfa(admin.caller.principal)
     members.change_status(db, admin.building.id, admin.user_id, user_id, action, now)
     db.commit()
     notifications.send_pending(db, now)

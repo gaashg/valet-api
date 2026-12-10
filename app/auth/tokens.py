@@ -14,6 +14,7 @@ possible) and publishes the public keys at ``/auth/v1/.well-known/jwks.json``. O
 those algorithms are accepted: a symmetric (HS256) or unsigned token is rejected.
 """
 
+import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -27,6 +28,11 @@ from app.config import get_settings
 ALGORITHMS = ["ES256", "RS256"]
 AUDIENCE = "authenticated"
 JWKS_TIMEOUT_SECONDS = 3
+
+# Session lifetimes (design review DR-15, open issue 21).
+SESSION_SECONDS = 30 * 24 * 3600  # a session ends 30 days after login: 401 SESSION_EXPIRED
+MFA_SECONDS = 2 * 3600  # an admin's two-factor check counts for 2 hours: 403 MFA_STALE
+FRESH_MFA_SECONDS = 5 * 60  # the most sensitive actions: 403 MFA_FRESH_REQUIRED
 
 
 class InvalidToken(Exception):
@@ -49,10 +55,36 @@ class Principal:
     # When the session began: the earliest sign-in time in "amr". A refresh keeps it,
     # while "iat" moves. The token's "iat" when "amr" has no time.
     logged_in_at: int = 0
+    # The latest two-factor check in "amr" (a "totp" or "mfa/..." entry). A refresh keeps
+    # it; checking a code again moves it.
+    mfa_at: int | None = None
 
     @property
     def has_mfa(self) -> bool:
         return self.aal == "aal2"
+
+    def session_expired(self) -> bool:
+        return unix_now() - self.logged_in_at > SESSION_SECONDS
+
+    def mfa_within(self, seconds: int) -> bool:
+        """Two-factor login, with a code checked in the last ``seconds``."""
+        return self.has_mfa and self.mfa_at is not None and unix_now() - self.mfa_at <= seconds
+
+
+def session_expired(access_token: str) -> bool:
+    """For a token straight from Supabase, read without checking its signature."""
+    claims = jwt.decode(access_token, options={"verify_signature": False})
+    logged_in_at = _logged_in_at(claims.get("amr")) or int(claims["iat"])
+    return unix_now() - logged_in_at > SESSION_SECONDS
+
+
+def unix_now() -> int:
+    """The real time, for comparing with a token's own times.
+
+    Not the ``Now`` dependency: tests move that clock to other dates, while Supabase (and
+    the tests) sign tokens at the real time, and PyJWT checks "exp" against it too.
+    """
+    return int(time.time())
 
 
 KeyResolver = Callable[[str], Any]  # token -> public key
@@ -85,6 +117,7 @@ class TokenVerifier:
                 issued_at=int(claims["iat"]),
                 access_token=token,
                 logged_in_at=_logged_in_at(claims.get("amr")) or int(claims["iat"]),
+                mfa_at=_mfa_at(claims.get("amr")),
             )
         except InvalidToken:
             raise
@@ -97,16 +130,31 @@ class TokenVerifier:
 
 def _logged_in_at(amr: Any) -> int | None:
     """The earliest "timestamp" in the "amr" claim, a list of {"method", "timestamp"}."""
+    times = [at for _method, at in _amr_entries(amr)]
+    return min(times) if times else None
+
+
+def _mfa_at(amr: Any) -> int | None:
+    """The latest two-factor "timestamp" in "amr": Supabase writes "totp" for an
+    authenticator app code, and "mfa/<kind>" for its other factors."""
+    times = [at for method, at in _amr_entries(amr) if _is_mfa(method)]
+    return max(times) if times else None
+
+
+def _is_mfa(method: object) -> bool:
+    return isinstance(method, str) and (method == "totp" or method.startswith("mfa/"))
+
+
+def _amr_entries(amr: Any) -> list[tuple[object, int]]:
     if not isinstance(amr, list):
-        return None
-    times = [
-        entry["timestamp"]
+        return []
+    return [
+        (entry.get("method"), entry["timestamp"])
         for entry in amr
         if isinstance(entry, dict)
         and isinstance(entry.get("timestamp"), int)
         and not isinstance(entry.get("timestamp"), bool)
     ]
-    return min(times) if times else None
 
 
 def jwks_resolver(jwks_url: str) -> KeyResolver:

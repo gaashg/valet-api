@@ -19,6 +19,7 @@ from app import privacy
 from app.auth import cookies
 from app.auth.access import ConsentedCaller, CurrentCaller, DbSession, require_mfa_if_admin
 from app.auth.gotrue import GoTrueClient, get_gotrue
+from app.auth.tokens import MFA_SECONDS
 from app.errors import error_responses
 from app.models import Building, Role
 from app.models.enums import MemberRole, MemberStatus, Theme
@@ -56,6 +57,9 @@ class MeOut(BaseModel):
     is_system_admin: bool
     # "aal2" once the caller passed two-factor login in this session.
     aal: str
+    # aal2, but the last code is over 2 hours old: admin routes answer 403 MFA_STALE until
+    # the app checks a new one (open issue 21).
+    mfa_stale: bool
     memberships: list[MembershipOut]
     theme: Theme
     # The privacy policy version agreed to, None if never, and the current one: while
@@ -129,6 +133,7 @@ def me(caller: CurrentCaller, db: DbSession) -> MeOut:
         email=profile.email,
         is_system_admin=profile.is_system_admin,
         aal=caller.principal.aal,
+        mfa_stale=caller.principal.has_mfa and not caller.principal.mfa_within(MFA_SECONDS),
         memberships=memberships,
         theme=stored_theme(profile.theme),
         privacy_version=profile.privacy_version,
