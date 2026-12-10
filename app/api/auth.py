@@ -25,10 +25,12 @@ from typing import Annotated, Literal
 
 import jwt
 from fastapi import APIRouter, Depends, Request, Response
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 
-from app.auth.access import CurrentCaller, CurrentPrincipal, DbSession
+from app.auth import cookies
+from app.auth.access import CurrentCaller, CurrentPrincipal, DbSession, OptionalPrincipal
 from app.auth.gotrue import (
     AuthServiceError,
     AuthServiceUnavailable,
@@ -37,7 +39,7 @@ from app.auth.gotrue import (
     get_gotrue,
 )
 from app.config import get_settings
-from app.errors import ApiError, error_responses
+from app.errors import ApiError, error_responses, unauthenticated
 from app.models import Profile
 from app.ratelimit import client_address
 from app.security.runtime import get_email_hasher
@@ -65,9 +67,13 @@ OneTimeCode = Annotated[str, Field(min_length=6, max_length=10, pattern=r"^\d+$"
 # --- shapes ----------------------------------------------------------------------------
 
 
+_COOKIE_MODE = "Null when the session went into cookies (the request sent X-Session: cookie)"
+
+
 class SessionOut(BaseModel):
-    access_token: str
-    refresh_token: str
+    access_token: str | None = Field(default=None, description=_COOKIE_MODE)
+    refresh_token: str | None = Field(default=None, description=_COOKIE_MODE)
+    user_id: uuid.UUID
     expires_at: int = Field(description="Unix seconds")
     aal: Literal["aal1", "aal2"]
     mfa_factor_id: str | None = Field(
@@ -78,13 +84,14 @@ class SessionOut(BaseModel):
     )
 
     @classmethod
-    def of(cls, session: AuthSession) -> "SessionOut":
+    def of(cls, session: AuthSession, *, tokens: bool = True) -> "SessionOut":
         # Read, not verified: the token came straight from Supabase over TLS, and every
         # later request verifies it properly.
         claims = jwt.decode(session.access_token, options={"verify_signature": False})
         return cls(
-            access_token=session.access_token,
-            refresh_token=session.refresh_token,
+            access_token=session.access_token if tokens else None,
+            refresh_token=session.refresh_token if tokens else None,
+            user_id=session.user_id,
             expires_at=session.expires_at,
             aal="aal2" if claims.get("aal") == "aal2" else "aal1",
             mfa_factor_id=session.verified_factor_ids[0] if session.verified_factor_ids else None,
@@ -108,7 +115,11 @@ class EmailIn(BaseModel):
 
 
 class RefreshIn(BaseModel):
-    refresh_token: str = Field(max_length=512)
+    refresh_token: str | None = Field(
+        default=None,
+        max_length=512,
+        description="Leave out to use the refresh cookie (with X-Session: cookie)",
+    )
 
 
 LinkType = Literal["signup", "magiclink", "recovery", "email"]
@@ -311,7 +322,9 @@ def recover(body: EmailIn, request: Request, db: DbSession, gotrue: GoTrue, now:
 
 
 @router.post("/login", response_model=SessionOut, responses=error_responses(401, 403, 429, 503))
-def login(body: LoginIn, request: Request, db: DbSession, gotrue: GoTrue, now: Now) -> SessionOut:
+def login(
+    body: LoginIn, request: Request, response: Response, db: DbSession, gotrue: GoTrue, now: Now
+) -> SessionOut:
     with attempts.counted(db, _login_hits(request, body.email), now, "INVALID_CREDENTIALS"):
         start_floor(request, get_settings().auth_login_floor_seconds)
         _refuse_while_held(db, now)
@@ -331,28 +344,67 @@ def login(body: LoginIn, request: Request, db: DbSession, gotrue: GoTrue, now: N
         except AuthServiceUnavailable:
             raise _unavailable() from None
     db.commit()  # gives this login's hits back
-    return SessionOut.of(session)
+    answer = SessionOut.of(session)
+    if answer.aal == "aal1" and answer.mfa_factor_id:
+        # Still needs the code: the tokens stay in the answer, which the login page keeps
+        # in memory only, so a code step left halfway leaves no session behind (CR-5).
+        return answer
+    return _answer(session, request, response)
 
 
 @router.post("/refresh", response_model=SessionOut, responses=error_responses(401, 429, 503))
-def refresh(body: RefreshIn, gotrue: GoTrue) -> SessionOut:
+def refresh(
+    request: Request, response: Response, gotrue: GoTrue, body: RefreshIn | None = None
+) -> SessionOut | Response:
     """Only an answer that the refresh token is bad is 401: the app logs out on it.
 
     A rate limit is 429 and an outage is 503, so a passing failure keeps the session (web CR-3).
+    With X-Session: cookie, the refresh token comes from its cookie (or, once, from the
+    body: a session the app kept before cookies), and a 401 clears the cookies.
     """
+    in_cookies = cookies.wants_cookies(request)
+    # Another site can't clear them either (Sec-Fetch-Site, app/auth/cookies.py).
+    clear = in_cookies and cookies.same_origin(request)
+    token = body.refresh_token if body is not None else None
+    if token is None and in_cookies:
+        token = cookies.cookie(request, cookies.REFRESH_COOKIE)
+    if token is None:
+        return _logged_out(clear)
     try:
-        return SessionOut.of(gotrue.refresh(body.refresh_token))
+        session = gotrue.refresh(token)
     except AuthServiceError as error:
         if error.status_code == 429:
             raise ApiError(429, "RATE_LIMITED") from None
-        raise ApiError(401, "UNAUTHENTICATED") from None
+        return _logged_out(clear)
     except AuthServiceUnavailable:
         raise _unavailable() from None
+    return _answer(session, request, response)
+
+
+def _answer(session: AuthSession, request: Request, response: Response) -> SessionOut:
+    """A new session: in cookies for a client that asks for them, else in the answer."""
+    if cookies.wants_cookies(request):
+        cookies.set_session(response, session)
+        return SessionOut.of(session, tokens=False)
+    return SessionOut.of(session)
+
+
+def _logged_out(clear: bool) -> Response:
+    error = unauthenticated()
+    answer = JSONResponse(error.body().model_dump(), status_code=401, headers=error.headers)
+    if clear:
+        cookies.clear_session(answer)
+    return answer
 
 
 @router.post("/verify", response_model=SessionOut, responses=error_responses(400, 429, 503))
 def verify(
-    body: VerifyLinkIn | VerifyCodeIn, request: Request, db: DbSession, gotrue: GoTrue, now: Now
+    body: VerifyLinkIn | VerifyCodeIn,
+    request: Request,
+    response: Response,
+    db: DbSession,
+    gotrue: GoTrue,
+    now: Now,
 ) -> SessionOut:
     """Exchange an email link or code for a session (signup, magic link, reset).
 
@@ -378,7 +430,7 @@ def verify(
     if body.type == "recovery" and (profile := db.get(Profile, session.user_id)) is not None:
         profile.password_reset_until = now + RESET_WINDOW
     db.commit()
-    return SessionOut.of(session)
+    return _answer(session, request, response)
 
 
 def _refuse_while_held(db: DbSession, now: datetime) -> None:
@@ -435,15 +487,28 @@ def change_password(
 
 @router.post("/logout", status_code=204, responses=error_responses(401, 429, 503))
 def logout(
-    body: LogoutIn, principal: CurrentPrincipal, db: DbSession, gotrue: GoTrue, now: Now
+    body: LogoutIn,
+    request: Request,
+    response: Response,
+    principal: OptionalPrincipal,
+    db: DbSession,
+    gotrue: GoTrue,
+    now: Now,
 ) -> None:
     """End this session ("local"), or every session of the account ("global").
 
     A session that is already gone is a successful logout. A global logout that
     Supabase Auth couldn't carry out answers 429 or 503, so nobody believes a lost
     phone was logged out when it wasn't (web CR-9). One that worked also refuses
-    the access tokens already issued, and stops push on every device.
+    the access tokens already issued, and stops push on every device. Either clears
+    the session cookies; logging out here does even when the session has expired.
     """
+    if cookies.wants_cookies(request) and cookies.same_origin(request):
+        cookies.clear_session(response)  # dropped if this raises: a failed logout keeps them
+    if principal is None:
+        if body.scope == "global":
+            raise unauthenticated()
+        return
     if body.scope == "local":
         _quietly("logout", gotrue.logout, principal.access_token, body.scope)
         return
@@ -492,7 +557,13 @@ def mfa_enroll(
     "/mfa/verify", response_model=SessionOut, responses=error_responses(400, 401, 429, 503)
 )
 def mfa_verify(
-    body: MfaVerifyIn, principal: CurrentPrincipal, db: DbSession, gotrue: GoTrue, now: Now
+    body: MfaVerifyIn,
+    request: Request,
+    response: Response,
+    principal: CurrentPrincipal,
+    db: DbSession,
+    gotrue: GoTrue,
+    now: Now,
 ) -> SessionOut:
     """Check a code from the authenticator app. Returns a new session at aal2."""
     hits = [(attempts.MFA_USER, f"user:{principal.user_id}")]
@@ -506,4 +577,4 @@ def mfa_verify(
         except AuthServiceUnavailable:
             raise _unavailable() from None
     db.commit()  # gives this attempt's hit back
-    return SessionOut.of(session)
+    return _answer(session, request, response)

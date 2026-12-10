@@ -579,3 +579,172 @@ def test_two_factor_enroll_verify_and_next_login(
     next_login = client.post("/api/auth/login", json={"email": EMAIL, "password": PASSWORD})
     assert next_login.json()["aal"] == "aal1"
     assert next_login.json()["mfa_factor_id"] == factor_id
+
+
+# --- the session in httpOnly cookies (design 6.2, open issue 28 row 3) --------------
+
+COOKIE_MODE = {"X-Session": "cookie"}
+
+
+@pytest.fixture
+def browser(app: FastAPI) -> TestClient:
+    """Over https, like the web app in production: the cookies are Secure."""
+    return TestClient(app, base_url="https://testserver")
+
+
+def set_cookies(response: object) -> dict[str, str]:
+    """Each Set-Cookie of an answer, by cookie name."""
+    lines = response.headers.get_list("set-cookie")  # type: ignore[attr-defined]
+    return {line.split("=", 1)[0]: line for line in lines}
+
+
+def test_cookie_login_keeps_the_tokens_out_of_the_answer(
+    browser: TestClient, db: Session, gotrue: FakeGoTrue
+) -> None:
+    profile = signed_up(db, gotrue, EMAIL, confirmed=True)
+    login = browser.post(
+        "/api/auth/login", json={"email": EMAIL, "password": PASSWORD}, headers=COOKIE_MODE
+    )
+    assert login.status_code == 200
+    body = login.json()
+    assert body["access_token"] is None and body["refresh_token"] is None
+    assert body["user_id"] == str(profile.user_id)
+    sent = set_cookies(login)
+    access, refresh = sent["valet_access"].lower(), sent["valet_refresh"].lower()
+    for line in (access, refresh):
+        assert "httponly" in line and "samesite=strict" in line
+        assert "; secure" in line  # APP_BASE_URL is https in the tests
+    assert "path=/api;" in access
+    assert "path=/api/auth/refresh" in refresh
+    assert "max-age=2592000" in refresh
+
+    # The cookie is the session: no header needed.
+    assert browser.get("/api/me").status_code == 200
+
+
+def test_without_the_header_nothing_changes(
+    browser: TestClient, db: Session, gotrue: FakeGoTrue
+) -> None:
+    signed_up(db, gotrue, EMAIL, confirmed=True)
+    login = browser.post("/api/auth/login", json={"email": EMAIL, "password": PASSWORD})
+    assert login.json()["access_token"] and login.json()["refresh_token"]
+    assert "set-cookie" not in login.headers
+    # Without a cookie or a header, nobody is logged in.
+    assert browser.get("/api/me").status_code == 401
+
+
+@pytest.mark.parametrize("site", ["cross-site", "same-site"])
+def test_a_request_another_site_starts_gets_no_cookie_session(
+    browser: TestClient, db: Session, gotrue: FakeGoTrue, site: str
+) -> None:
+    signed_up(db, gotrue, EMAIL, confirmed=True)
+    browser.post(
+        "/api/auth/login", json={"email": EMAIL, "password": PASSWORD}, headers=COOKIE_MODE
+    )
+    assert browser.get("/api/me", headers={"Sec-Fetch-Site": site}).status_code == 401
+    assert browser.get("/api/me", headers={"Sec-Fetch-Site": "same-origin"}).status_code == 200
+    refused = browser.post("/api/auth/refresh", headers={**COOKIE_MODE, "Sec-Fetch-Site": site})
+    assert refused.status_code == 401
+    # Nor can such a request log the person out.
+    browser.post("/api/auth/logout", json={}, headers={**COOKIE_MODE, "Sec-Fetch-Site": site})
+    assert browser.get("/api/me").status_code == 200
+
+
+def test_cookie_refresh_rotates_and_a_refused_one_clears_the_cookies(
+    browser: TestClient, db: Session, gotrue: FakeGoTrue
+) -> None:
+    signed_up(db, gotrue, EMAIL, confirmed=True)
+    browser.post(
+        "/api/auth/login", json={"email": EMAIL, "password": PASSWORD}, headers=COOKIE_MODE
+    )
+    first = browser.cookies.get("valet_refresh")
+    refreshed = browser.post("/api/auth/refresh", headers=COOKIE_MODE)
+    assert refreshed.status_code == 200
+    assert refreshed.json()["refresh_token"] is None
+    assert browser.cookies.get("valet_refresh") not in (None, first)
+    assert browser.get("/api/me").status_code == 200
+
+    # A spent refresh token is refused, and the answer clears both cookies.
+    browser.cookies.set("valet_refresh", first or "", path="/api/auth/refresh")
+    refused = browser.post("/api/auth/refresh", headers=COOKIE_MODE)
+    assert code(refused) == "UNAUTHENTICATED"
+    sent = set_cookies(refused)
+    assert all("max-age=0" in sent[name].lower() for name in ("valet_access", "valet_refresh"))
+
+
+def test_a_session_kept_before_cookies_moves_into_them(
+    browser: TestClient, db: Session, gotrue: FakeGoTrue
+) -> None:
+    signed_up(db, gotrue, EMAIL, confirmed=True)
+    login = browser.post("/api/auth/login", json={"email": EMAIL, "password": PASSWORD}).json()
+    moved = browser.post(
+        "/api/auth/refresh", json={"refresh_token": login["refresh_token"]}, headers=COOKIE_MODE
+    )
+    assert moved.status_code == 200
+    assert moved.json()["access_token"] is None
+    assert set(set_cookies(moved)) == {"valet_access", "valet_refresh"}
+    assert browser.get("/api/me").status_code == 200
+
+
+def test_logging_out_clears_the_cookies_even_after_the_session_ended(
+    browser: TestClient, db: Session, gotrue: FakeGoTrue
+) -> None:
+    signed_up(db, gotrue, EMAIL, confirmed=True)
+    browser.post(
+        "/api/auth/login", json={"email": EMAIL, "password": PASSWORD}, headers=COOKIE_MODE
+    )
+    out = browser.post("/api/auth/logout", json={"scope": "local"}, headers=COOKIE_MODE)
+    assert out.status_code == 204
+    assert set(set_cookies(out)) == {"valet_access", "valet_refresh"}
+    assert browser.get("/api/me").status_code == 401
+    # No session left: logging out here still answers 204 and clears; everywhere can't.
+    again = browser.post("/api/auth/logout", json={"scope": "local"}, headers=COOKIE_MODE)
+    assert again.status_code == 204
+    assert set(set_cookies(again)) == {"valet_access", "valet_refresh"}
+    everywhere = browser.post("/api/auth/logout", json={"scope": "global"}, headers=COOKIE_MODE)
+    assert code(everywhere) == "UNAUTHENTICATED"
+
+
+def test_two_factor_in_cookies(browser: TestClient, db: Session, gotrue: FakeGoTrue) -> None:
+    signed_up(db, gotrue, EMAIL, confirmed=True)
+    browser.post(
+        "/api/auth/login", json={"email": EMAIL, "password": PASSWORD}, headers=COOKIE_MODE
+    )
+    factor_id = browser.post("/api/auth/mfa/enroll").json()["factor_id"]
+    verified = browser.post(
+        "/api/auth/mfa/verify",
+        json={"factor_id": factor_id, "code": TOTP_CODE},
+        headers=COOKIE_MODE,
+    )
+    assert verified.json()["aal"] == "aal2"
+    assert verified.json()["access_token"] is None
+    assert set(set_cookies(verified)) == {"valet_access", "valet_refresh"}
+
+    # A password login that still needs the code sets no cookies: its tokens stay in the
+    # answer, for the login page to hold in memory until the code (CR-5).
+    browser.cookies.clear()
+    pending = browser.post(
+        "/api/auth/login", json={"email": EMAIL, "password": PASSWORD}, headers=COOKIE_MODE
+    )
+    assert pending.json()["aal"] == "aal1" and pending.json()["access_token"]
+    assert "set-cookie" not in pending.headers
+    assert browser.get("/api/me").status_code == 401
+    done = browser.post(
+        "/api/auth/mfa/verify",
+        json={"factor_id": factor_id, "code": TOTP_CODE},
+        headers={**COOKIE_MODE, "Authorization": f"Bearer {pending.json()['access_token']}"},
+    )
+    assert done.json()["aal"] == "aal2" and done.json()["access_token"] is None
+    assert browser.get("/api/me").status_code == 200
+
+
+def test_deleting_the_account_clears_the_cookies(
+    browser: TestClient, db: Session, gotrue: FakeGoTrue
+) -> None:
+    signed_up(db, gotrue, EMAIL, confirmed=True)
+    browser.post(
+        "/api/auth/login", json={"email": EMAIL, "password": PASSWORD}, headers=COOKIE_MODE
+    )
+    deleted = browser.delete("/api/me", headers=COOKIE_MODE)
+    assert deleted.status_code == 204
+    assert set(set_cookies(deleted)) == {"valet_access", "valet_refresh"}

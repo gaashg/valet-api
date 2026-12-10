@@ -11,11 +11,12 @@ import uuid
 from typing import Annotated
 
 import sqlalchemy as sa
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app import privacy
+from app.auth import cookies
 from app.auth.access import ConsentedCaller, CurrentCaller, DbSession
 from app.auth.gotrue import GoTrueClient, get_gotrue
 from app.errors import error_responses
@@ -185,6 +186,8 @@ def export_me(caller: CurrentCaller, db: DbSession, now: Now) -> DataExport:
 @router.delete("/me", status_code=204, responses=error_responses(401, 403, 409, 503))
 def delete_me(
     caller: CurrentCaller,
+    request: Request,
+    response: Response,
     db: DbSession,
     gotrue: Annotated[GoTrueClient, Depends(get_gotrue)],
     now: Now,
@@ -195,3 +198,5 @@ def delete_me(
         db, caller.user_id, has_mfa=caller.principal.has_mfa, gotrue=gotrue, now=now
     )
     notifications.send_pending(db, now)  # cancelled bookings tell the other side
+    if cookies.wants_cookies(request):
+        cookies.clear_session(response)

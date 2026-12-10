@@ -35,6 +35,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 
 from app import privacy
+from app.auth import cookies
 from app.auth.tokens import InvalidToken, KeysUnavailable, Principal, TokenVerifier
 from app.auth.tokens import get_token_verifier as get_token_verifier
 from app.db.session import get_session
@@ -52,10 +53,14 @@ def get_principal(
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
     verifier: Annotated[TokenVerifier, Depends(get_token_verifier)],
 ) -> Principal:
-    if credentials is None:
+    # The header first: a client that sends one means it (API docs, scripts, tests).
+    token = (
+        credentials.credentials if credentials else cookies.cookie(request, cookies.ACCESS_COOKIE)
+    )
+    if token is None:
         raise unauthenticated()
     try:
-        principal = verifier.verify(credentials.credentials)
+        principal = verifier.verify(token)
     except InvalidToken:
         raise unauthenticated() from None
     except KeysUnavailable:
@@ -65,6 +70,23 @@ def get_principal(
 
 
 CurrentPrincipal = Annotated[Principal, Depends(get_principal)]
+
+
+def get_principal_or_none(
+    request: Request,
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
+    verifier: Annotated[TokenVerifier, Depends(get_token_verifier)],
+) -> Principal | None:
+    """For logging out: a session that is gone or expired still clears its cookies."""
+    try:
+        return get_principal(request, credentials, verifier)
+    except ApiError as error:
+        if error.status_code == 401:
+            return None
+        raise
+
+
+OptionalPrincipal = Annotated[Principal | None, Depends(get_principal_or_none)]
 
 
 @dataclass(frozen=True)

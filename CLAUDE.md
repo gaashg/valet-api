@@ -57,7 +57,9 @@ app/
                    schema_gate.py: 503 MAINTENANCE while the database is behind the
                    code; bump SCHEMA_HEAD with every new migration
   auth/            token check (tokens), the permission layer (access), the Supabase
-                   Auth client (gotrue), webhook signatures (webhooks)
+                   Auth client (gotrue), webhook signatures (webhooks), and the
+                   session cookies (cookies): a request with X-Session: cookie gets
+                   its tokens in httpOnly cookies, not in the answer (open issue 28)
   services/        business logic the routers call (accounts, members, spots, maps,
                    settings, availability and search, bookings, notifications, audit;
                    ending: reminders and overstay in the tick; occupied: "my spot is
