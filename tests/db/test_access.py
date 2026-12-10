@@ -250,6 +250,50 @@ def test_building_admin_without_mfa_is_blocked(probe_client: TestClient, admin: 
     assert code(response) == "MFA_REQUIRED"
 
 
+def test_an_admin_needs_two_factor_on_member_routes_too(
+    probe_client: TestClient, db: Session, building: Building, admin: Profile
+) -> None:
+    """A password alone mustn't book, publish or read contacts as an admin (issue 16)."""
+    one_step = bearer(admin.user_id)
+    assert code(probe_client.get("/probe/member", headers=one_step)) == "MFA_REQUIRED"
+    assert code(probe_client.get("/api/me/export", headers=one_step)) == "MFA_REQUIRED"
+    two_step = bearer(admin.user_id, aal="aal2")
+    assert probe_client.get("/probe/member", headers=two_step).status_code == 200
+
+
+def test_an_admin_without_two_factor_can_still_reach_the_way_to_it(
+    probe_client: TestClient, admin: Profile
+) -> None:
+    """/api/me tells the web app to ask for a code, and the auth routes set one up."""
+    response = probe_client.get("/api/me", headers=bearer(admin.user_id))
+    assert response.status_code == 200
+    assert response.json()["aal"] == "aal1"
+
+
+def test_admin_anywhere_needs_two_factor_everywhere(
+    probe_client: TestClient, db: Session, admin: Profile
+) -> None:
+    other = Building(name="Other", join_code="OTHER")
+    db.add(other)
+    db.commit()
+    make_member(db, other, admin)  # a plain resident there
+    headers = bearer(admin.user_id) | {"X-Building-Id": str(other.id)}
+    assert code(probe_client.get("/probe/member", headers=headers)) == "MFA_REQUIRED"
+
+
+def test_a_former_admin_is_a_resident_again(
+    probe_client: TestClient, db: Session, building: Building
+) -> None:
+    """A role that left no longer counts, so the next building's one step is enough."""
+    profile = make_profile(db, "former-admin@example.org")
+    make_member(db, building, profile, MemberStatus.LEFT, MemberRole.BUILDING_ADMIN)
+    other = Building(name="Other", join_code="OTHER")
+    db.add(other)
+    db.commit()
+    make_member(db, other, profile)
+    assert probe_client.get("/probe/member", headers=bearer(profile.user_id)).status_code == 200
+
+
 def test_resident_is_not_admin_even_with_mfa(
     probe_client: TestClient, db: Session, building: Building, resident: Profile
 ) -> None:
@@ -286,6 +330,8 @@ def test_system_admin(probe_client: TestClient, db: Session, resident: Profile) 
     without_mfa = bearer(resident.user_id)
     assert code(probe_client.get("/probe/system", headers=without_mfa)) == "MFA_REQUIRED"
     assert probe_client.get("/probe/system", headers=with_mfa).status_code == 200
+    # Every route but the way to two-factor (issue 16), so not the export either.
+    assert code(probe_client.get("/api/me/export", headers=without_mfa)) == "MFA_REQUIRED"
 
 
 def test_system_admin_is_not_a_building_member(

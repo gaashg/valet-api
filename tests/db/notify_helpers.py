@@ -11,7 +11,8 @@
 
 The clock starts on Thursday 10 December 2026 at 06:00 UTC, which is 08:00 in Israel.
 ``make_people`` gives spot 7 to owner7, spot 12 to owner12 and spot 15 to the booker,
-plus a building admin without a spot.
+plus a building admin without a spot. The helpers sign with two-factor (aal2), because an
+admin needs it on every route (open issue 16).
 """
 
 from datetime import UTC, datetime, timedelta
@@ -65,7 +66,9 @@ def free(db: Session, spot: Spot, start: datetime, end: datetime) -> None:
 
 def book(client: TestClient, user: Profile, spot: Spot, start: datetime, end: datetime, **extra):
     body = {"start": iso(start), "end": iso(end), "quantity": 1, "spot_ids": [str(spot.id)]}
-    response = client.post("/api/bookings", json=body | extra, headers=bearer(user.user_id))
+    response = client.post(
+        "/api/bookings", json=body | extra, headers=bearer(user.user_id, aal="aal2")
+    )
     assert response.status_code == 200, response.text
     return response.json()["bookings"][0]["id"]
 
@@ -73,7 +76,7 @@ def book(client: TestClient, user: Profile, spot: Spot, start: datetime, end: da
 def subscribe(client: TestClient, user: Profile) -> FakeDevice:
     device = FakeDevice()
     response = client.post(
-        "/api/profile/push", json=device.subscription(), headers=bearer(user.user_id)
+        "/api/profile/push", json=device.subscription(), headers=bearer(user.user_id, aal="aal2")
     )
     assert response.status_code == 200, response.text
     return device
@@ -86,7 +89,7 @@ def connect_telegram(db: Session, user: Profile, chat_id: str) -> None:
 
 
 def center(client: TestClient, user: Profile) -> dict:
-    response = client.get("/api/notifications", headers=bearer(user.user_id))
+    response = client.get("/api/notifications", headers=bearer(user.user_id, aal="aal2"))
     assert response.status_code == 200, response.text
     return response.json()
 

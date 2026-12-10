@@ -319,7 +319,7 @@ def booking_plans(client: TestClient, user: Profile, *booking_ids: str):
     return client.get(
         "/api/bookings/plans",
         params={"booking_id": list(booking_ids)},
-        headers=bearer(user.user_id),
+        headers=bearer(user.user_id, aal="aal2"),
     )
 
 

@@ -336,7 +336,7 @@ def test_a_retention_change_tells_the_system_admins(
         "building": "Test building",
         "retention": {"retention_bookings_days": 30},
     }
-    body = client.get("/api/notifications", headers=bearer(system_admin.user_id)).json()
+    body = client.get("/api/notifications", headers=bearer(system_admin.user_id, aal="aal2")).json()
     assert body["items"][0]["body"] == "Test building: הזמנות 30 ימים"
 
     # Other settings don't.

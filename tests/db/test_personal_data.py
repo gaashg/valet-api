@@ -33,11 +33,11 @@ pytestmark = pytest.mark.db
 
 
 def patch(client: TestClient, user: Profile, **body: str):
-    return client.patch("/api/me", json=body, headers=bearer(user.user_id))
+    return client.patch("/api/me", json=body, headers=bearer(user.user_id, aal="aal2"))
 
 
 def export(client: TestClient, user: Profile):
-    return client.get("/api/me/export", headers=bearer(user.user_id))
+    return client.get("/api/me/export", headers=bearer(user.user_id, aal="aal2"))
 
 
 def audit_rows(db: Session) -> list[AuditLog]:

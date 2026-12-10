@@ -93,10 +93,17 @@ OptionalPrincipal = Annotated[Principal | None, Depends(get_principal_or_none)]
 class Caller:
     principal: Principal
     profile: Profile
+    # A building admin anywhere, or the system admin: two-factor is required (design 6.2).
+    is_admin: bool = False
 
     @property
     def user_id(self) -> uuid.UUID:
         return self.profile.user_id
+
+    @property
+    def needs_mfa(self) -> bool:
+        """An admin whose session passed only one step (open issue 16)."""
+        return self.is_admin and not self.principal.has_mfa
 
 
 # The kill switch's time in system_settings, in Unix seconds (DR-8, app/cli.py).
@@ -106,15 +113,26 @@ _all_ended = (
     .where(SystemSetting.key == ALL_SESSIONS_ENDED_KEY)
     .scalar_subquery()
 )
+_is_building_admin = (
+    sa.exists()
+    .where(
+        Role.user_id == Profile.user_id,
+        Role.role == MemberRole.BUILDING_ADMIN,
+        Role.status != MemberStatus.LEFT,
+    )
+    .correlate(Profile)
+)
 
 
 def get_caller(principal: CurrentPrincipal, db: DbSession) -> Caller:
     row = db.execute(
-        sa.select(Profile, _all_ended).where(Profile.user_id == principal.user_id)
+        sa.select(Profile, _all_ended, _is_building_admin).where(
+            Profile.user_id == principal.user_id
+        )
     ).first()
     if row is None:  # the account was deleted, or signup never finished
         raise unauthenticated()
-    profile, all_ended = row
+    profile, all_ended, is_building_admin = row
     ended = profile.sessions_ended_at
     if ended is not None and principal.issued_at <= int(ended.timestamp()):
         # Issued before the person logged out of every device (web CR-9). Its session
@@ -124,10 +142,20 @@ def get_caller(principal: CurrentPrincipal, db: DbSession) -> Caller:
         # A session that began before the kill switch, even if its refresh token
         # survived: the login time, not the token's (DR-8 item 6).
         raise unauthenticated()
-    return Caller(principal, profile)
+    return Caller(principal, profile, is_admin=is_building_admin or profile.is_system_admin)
 
 
 CurrentCaller = Annotated[Caller, Depends(get_caller)]
+
+
+def require_mfa_if_admin(caller: Caller) -> None:
+    """Design 6.2 requires two-factor login from admins, so their one-step session is
+    refused on every route but /api/me, consent, deleting the account (which checks it
+    itself), joining and the auth routes: a password alone mustn't book, publish or read
+    contacts as an admin (open issue 16). The web app sends them to set up or enter a
+    code."""
+    if caller.needs_mfa:
+        raise ApiError(403, "MFA_REQUIRED")
 
 
 def get_consented_caller(caller: CurrentCaller) -> Caller:
@@ -137,6 +165,7 @@ def get_consented_caller(caller: CurrentCaller) -> Caller:
     version = caller.profile.privacy_version
     if version is None or version < privacy.PRIVACY_VERSION:
         raise ApiError(403, "CONSENT_REQUIRED")
+    require_mfa_if_admin(caller)
     return caller
 
 

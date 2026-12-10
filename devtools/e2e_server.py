@@ -216,6 +216,20 @@ def build_app(database_url: str, web_origin: str):
             profile.adult_confirmed_at = None
             db.commit()
 
+    @e2e.post("/forget-factor")
+    def forget_factor(person: str) -> None:
+        """As if this seeded person never set up two-factor login: a new admin (issue 16)."""
+        email = PEOPLE[person][0]
+        with Session(engine) as db:
+            user_id = db.scalar(
+                sa.select(Profile.user_id).where(
+                    Profile.email_hash == get_email_hasher().hash(email)
+                )
+            )
+        if user_id is None:
+            raise HTTPException(404)
+        State.gotrue.users[str(user_id)].factors.clear()
+
     @e2e.get("/email")
     def last_email(to: str) -> dict[str, str]:
         """The last auth email Supabase would have sent this address: its link token and code."""

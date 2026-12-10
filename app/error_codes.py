@@ -32,7 +32,7 @@ CODES: dict[str, Code] = {
     "SAME_PASSWORD": Code((422,), "A new password equal to the current one."),
     "RESET_LINK_REQUIRED": Code((403,), "Setting a password without a fresh reset session."),
     "INVALID_EMAIL": Code((422,), "An email address that can't be valid."),
-    "MFA_REQUIRED": Code((403,), "An admin action without two-factor (aal2), or MFA not set."),
+    "MFA_REQUIRED": Code((403,), "An admin's request without two-factor (aal2), or MFA not set."),
     "MFA_INVALID_CODE": Code((400,), "A wrong two-factor code."),
     "ADULT_REQUIRED": Code((422,), "Signing up or agreeing without confirming age 18+ (DR-16)."),
     "CONSENT_REQUIRED": Code((403,), "The caller hasn't agreed to the current privacy policy."),

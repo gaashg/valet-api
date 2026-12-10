@@ -175,7 +175,7 @@ def test_only_the_booker_thanks_and_not_for_a_cancelled_booking(
 
     for who, status in (("owner7", 403), ("owner12", 404), ("admin", 404)):
         response = client.post(
-            f"/api/bookings/{started}/thanks", headers=bearer(people[who].user_id)
+            f"/api/bookings/{started}/thanks", headers=bearer(people[who].user_id, aal="aal2")
         )
         assert response.status_code == status, who
     response = client.post(f"/api/bookings/{cancelled}/thanks", headers=booker)

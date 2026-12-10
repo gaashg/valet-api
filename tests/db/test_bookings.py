@@ -131,7 +131,7 @@ def booked_id(response) -> str:
 
 def act(client: TestClient, user: Profile, booking_id: str, action: str, **body):
     return client.post(
-        f"/api/bookings/{booking_id}/{action}", json=body, headers=bearer(user.user_id)
+        f"/api/bookings/{booking_id}/{action}", json=body, headers=bearer(user.user_id, aal="aal2")
     )
 
 

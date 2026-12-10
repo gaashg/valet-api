@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 
 from app import privacy
 from app.auth import cookies
-from app.auth.access import ConsentedCaller, CurrentCaller, DbSession
+from app.auth.access import ConsentedCaller, CurrentCaller, DbSession, require_mfa_if_admin
 from app.auth.gotrue import GoTrueClient, get_gotrue
 from app.errors import error_responses
 from app.models import Building, Role
@@ -169,11 +169,12 @@ def update_me(body: ProfileIn, caller: ConsentedCaller, db: DbSession, now: Now)
     notifications.send_pending(db, now)
 
 
-@router.get("/me/export", response_model=DataExport, responses=error_responses(401, 429))
+@router.get("/me/export", response_model=DataExport, responses=error_responses(401, 403, 429))
 def export_me(caller: CurrentCaller, db: DbSession, now: Now) -> DataExport:
     """Download my data (design review DR-12, design 6.6): what the system keeps about me,
     as JSON. Three a day. Each one is a security event, and I'm told on my channels, so
     someone who didn't ask for it notices."""
+    require_mfa_if_admin(caller)
     attempts.take(db, [(attempts.EXPORT_USER, attempts.user_key(caller.user_id))], now)
     data = personal_data.export(db, caller.profile, now)
     security_events.record(db, security_events.DATA_EXPORT, now, user_id=caller.user_id)

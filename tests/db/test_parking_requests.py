@@ -67,7 +67,7 @@ def ask(
 ) -> dict:
     start, end = period
     body = {"start": iso(start), "end": iso(end), "quantity": quantity} | extra
-    response = client.post("/api/requests", json=body, headers=bearer(user.user_id))
+    response = client.post("/api/requests", json=body, headers=bearer(user.user_id, aal="aal2"))
     assert response.status_code == status, response.text
     return response.json()
 
@@ -77,33 +77,35 @@ def offer(
 ) -> dict:
     body = {"spot_id": str(spot.id)} if spot else {}
     response = client.post(
-        f"/api/requests/{request_id}/offer", json=body, headers=bearer(user.user_id)
+        f"/api/requests/{request_id}/offer", json=body, headers=bearer(user.user_id, aal="aal2")
     )
     assert response.status_code == status, response.text
     return response.json()
 
 
 def get(client: TestClient, user: Profile, request_id: str, status: int = 200) -> dict:
-    response = client.get(f"/api/requests/{request_id}", headers=bearer(user.user_id))
+    response = client.get(f"/api/requests/{request_id}", headers=bearer(user.user_id, aal="aal2"))
     assert response.status_code == status, response.text
     return response.json()
 
 
 def cancel(client: TestClient, user: Profile, request_id: str, status: int = 200) -> dict:
-    response = client.post(f"/api/requests/{request_id}/cancel", headers=bearer(user.user_id))
+    response = client.post(
+        f"/api/requests/{request_id}/cancel", headers=bearer(user.user_id, aal="aal2")
+    )
     assert response.status_code == status, response.text
     return response.json()
 
 
 def overview(client: TestClient, user: Profile) -> dict:
-    response = client.get("/api/requests", headers=bearer(user.user_id))
+    response = client.get("/api/requests", headers=bearer(user.user_id, aal="aal2"))
     assert response.status_code == 200, response.text
     return response.json()
 
 
 def settings(client: TestClient, user: Profile, **changes) -> dict:
     response = client.patch(
-        "/api/profile/notifications", json=changes, headers=bearer(user.user_id)
+        "/api/profile/notifications", json=changes, headers=bearer(user.user_id, aal="aal2")
     )
     assert response.status_code == 200, response.text
     return response.json()
@@ -111,7 +113,7 @@ def settings(client: TestClient, user: Profile, **changes) -> dict:
 
 def publish(client: TestClient, user: Profile, spot: Spot, start, end) -> None:
     body = {"spot_id": str(spot.id), "start": iso(start), "end": iso(end)}
-    response = client.post("/api/availability", json=body, headers=bearer(user.user_id))
+    response = client.post("/api/availability", json=body, headers=bearer(user.user_id, aal="aal2"))
     assert response.status_code == 200, response.text
 
 
@@ -446,7 +448,9 @@ def _race(app: FastAPI, owners: list[Profile], request_id: str) -> list[int]:
         barrier.wait()
         try:
             response = client.post(
-                f"/api/requests/{request_id}/offer", json={}, headers=bearer(user.user_id)
+                f"/api/requests/{request_id}/offer",
+                json={},
+                headers=bearer(user.user_id, aal="aal2"),
             )
             outcome = response.status_code
         except Exception:  # surfaced through the results
@@ -602,7 +606,7 @@ def test_booking_more_than_missing_is_refused(
 
 
 def _with_key(user: Profile) -> dict[str, str]:
-    return bearer(user.user_id) | {"Idempotency-Key": str(uuid.uuid4())}
+    return bearer(user.user_id, aal="aal2") | {"Idempotency-Key": str(uuid.uuid4())}
 
 
 def test_sending_a_request_again_with_its_key_asks_nobody_again(client: TestClient, people) -> None:

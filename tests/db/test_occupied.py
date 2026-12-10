@@ -39,7 +39,7 @@ def people(db: Session, building: Building, spots: list[Spot]) -> dict[str, Prof
 
 def report(client: TestClient, user: Profile, spot: Spot, status: int = 200) -> dict:
     response = client.post(
-        "/api/occupied", json={"spot_id": str(spot.id)}, headers=bearer(user.user_id)
+        "/api/occupied", json={"spot_id": str(spot.id)}, headers=bearer(user.user_id, aal="aal2")
     )
     assert response.status_code == status, response.text
     return response.json()
@@ -49,20 +49,22 @@ def answer(client: TestClient, user: Profile, report_id: str, given: str, status
     response = client.post(
         f"/api/occupied/{report_id}/answer",
         json={"answer": given},
-        headers=bearer(user.user_id),
+        headers=bearer(user.user_id, aal="aal2"),
     )
     assert response.status_code == status, response.text
     return response.json()
 
 
 def resolve(client: TestClient, user: Profile, report_id: str, status: int = 200) -> dict:
-    response = client.post(f"/api/occupied/{report_id}/resolve", headers=bearer(user.user_id))
+    response = client.post(
+        f"/api/occupied/{report_id}/resolve", headers=bearer(user.user_id, aal="aal2")
+    )
     assert response.status_code == status, response.text
     return response.json()
 
 
 def get(client: TestClient, user: Profile, report_id: str, status: int = 200) -> dict:
-    response = client.get(f"/api/occupied/{report_id}", headers=bearer(user.user_id))
+    response = client.get(f"/api/occupied/{report_id}", headers=bearer(user.user_id, aal="aal2"))
     assert response.status_code == status, response.text
     return response.json()
 
