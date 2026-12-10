@@ -83,7 +83,7 @@ app/
                    with no building; mail_budget: the day's email cap;
                    security_events: what is written, the tick's alerts to the system
                    admin, and tick failures)
-  notify/          channel senders: Web Push by hand (RFC 8291/8292), the Telegram
+  notify/          channel senders: Web Push through pywebpush (open issue 6), the Telegram
                    bot, get_channels(); messages.py renders a notification's text
   timeslots.py     the clock (get_now, which tests replace), 10-minute slots, interval
                    math and local days

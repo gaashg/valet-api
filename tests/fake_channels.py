@@ -20,16 +20,21 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
-from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from app.notify.channels import Channels
 from app.notify.telegram import TelegramBot
-from app.notify.webpush import PushSender, VapidKeys, _hkdf, b64url_encode, generate_keys
+from app.notify.webpush import PushSender, VapidKeys, b64url_encode, generate_keys
 from tests.fake_mail import FakeMailer
 
 PUSH_HOST = "fcm.googleapis.com"
+
+
+def _hkdf(salt: bytes, info: bytes, length: int, key: bytes) -> bytes:
+    return HKDF(algorithm=hashes.SHA256(), length=length, salt=salt, info=info).derive(key)
 
 
 class FakeDevice:
@@ -51,6 +56,10 @@ class FakeDevice:
         }
 
     def decrypt(self, body: bytes) -> dict[str, Any]:
+        return json.loads(self.decrypt_bytes(body))
+
+    def decrypt_bytes(self, body: bytes) -> bytes:
+        """RFC 8291 by hand, apart from the server's code, so the two check each other."""
         salt, key_length = body[:16], body[20]
         server_public = body[21 : 21 + key_length]
         ciphertext = body[21 + key_length :]
@@ -63,8 +72,9 @@ class FakeDevice:
         ikm = _hkdf(self.auth, info, 32, shared)
         cek = _hkdf(salt, b"Content-Encoding: aes128gcm\x00", 16, ikm)
         nonce = _hkdf(salt, b"Content-Encoding: nonce\x00", 12, ikm)
-        plain = AESGCM(cek).decrypt(nonce, ciphertext, None)
-        return json.loads(plain.rstrip(b"\x00").removesuffix(b"\x02"))
+        plain = AESGCM(cek).decrypt(nonce, ciphertext, None).rstrip(b"\x00")
+        assert plain.endswith(b"\x02"), "not the last record"
+        return plain[:-1]
 
 
 @dataclass
