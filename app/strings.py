@@ -401,6 +401,10 @@ SECURITY_ALERTS = {
     "search_limit": "{n} פעמים שמשתמשים הגיעו למגבלת החיפוש בשעה האחרונה.",
     "guest_links": "{n} ניסיונות עם קישור אורח שגוי בשעה האחרונה.",
     "deletion_lines": "שורות מיומן המחיקות לא נשלחו לטלגרם, והשרת ינסה שוב.",
+    "auth_hold": (
+        "Supabase Auth עצר כניסות בגלל עומס {n} פעמים בשעה האחרונה, וכל הדיירים חיכו."
+        " אם זה חוזר, כדאי להעלות את המגבלות בהגדרות של Supabase."
+    ),
 }
 # How "retention_changed" names each setting; {n} is the new value.
 RETENTION_FIELDS = {

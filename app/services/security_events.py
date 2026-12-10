@@ -58,6 +58,7 @@ ALL_SESSIONS_ENDED = "all_sessions_ended"  # the kill switch (app/cli.py)
 DATA_EXPORT = "data_export"  # DR-12
 TICK_FAILED = "tick_failed"
 DELETION_UNSENT = "deletion_unsent"  # a deletion journal line Telegram didn't take (DR-6)
+AUTH_HOLD = "auth_hold"  # Supabase Auth's 429 paused every sign-in (app/services/auth_hold)
 
 KINDS = frozenset(
     {
@@ -73,6 +74,7 @@ KINDS = frozenset(
         DATA_EXPORT,
         TICK_FAILED,
         DELETION_UNSENT,
+        AUTH_HOLD,
     }
 )
 
@@ -156,6 +158,7 @@ ALERTS = (
     Alert("search_limit", RATE_LIMITED, 1, routes=SEARCH_ROUTES),  # DR-1
     Alert("guest_links", GUEST_LINK_INVALID, 20),
     Alert("deletion_lines", DELETION_UNSENT, 1),  # DR-6
+    Alert("auth_hold", AUTH_HOLD, 1),  # open issue 10
 )
 WINDOW = timedelta(hours=1)
 

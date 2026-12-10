@@ -22,10 +22,12 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from app.auth.gotrue import get_gotrue
-from app.models import Profile
+from app.models import Notification, Profile, SecurityEvent
+from app.services import auth_hold
 from app.services.accounts import alias_of
 from tests.auth_helpers import bearer
 from tests.db.conftest import Clock, make_profile
+from tests.db.notify_helpers import tick
 from tests.fake_gotrue import SECRET_KEY, TOTP_CODE, FakeGoTrue, FakeUser
 
 pytestmark = pytest.mark.db
@@ -284,6 +286,29 @@ def test_supabase_limit_answers_429_for_every_email_until_it_ends(
     clock.now += timedelta(seconds=121)
     assert code(client.post("/api/auth/login", json=unknown)) == "INVALID_CREDENTIALS"
     assert client.post("/api/auth/login", json=known).status_code == 200
+
+
+def test_a_supabase_pause_is_a_security_event_once_and_an_alert(
+    client: TestClient, db: Session, gotrue: FakeGoTrue, clock: Clock
+) -> None:
+    """Open issue 10: the system admin hears about it, to raise Supabase's limits."""
+    admin = make_profile(db, "system@example.org")
+    admin.is_system_admin = True
+    db.commit()
+    signed_up(db, gotrue, EMAIL, confirmed=True)
+    gotrue.fail["/token"] = (*LIMITED, {"Retry-After": "120"})
+    body = {"email": EMAIL, "password": PASSWORD}
+    client.post("/api/auth/login", json=body)
+    # A request already on its way when the pause began doesn't start another one.
+    auth_hold.hold(db, clock.now, 120)
+    db.expire_all()
+    [event] = db.scalars(sa.select(SecurityEvent).where(SecurityEvent.kind == "auth_hold"))
+    assert event.detail == {"seconds": 120}
+
+    tick(client)
+    db.expire_all()
+    [alert] = db.scalars(sa.select(Notification).where(Notification.kind == "security_alert"))
+    assert alert.content == {"alert": "auth_hold", "n": 1}
 
 
 def test_supabase_limit_without_retry_after_pauses_a_minute(

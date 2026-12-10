@@ -18,6 +18,9 @@ a minute.
 The pause is one row in ``system_settings``: ``value`` is its length in seconds and
 ``updated_at`` is when it started. It is written in its own short transaction, because
 the caller's transaction is rolled back when the request answers 429.
+
+A pause that starts writes a security event, and the tick tells the system admin (open
+issue 10): if it happens often, Supabase's limits need raising.
 """
 
 from datetime import datetime, timedelta
@@ -26,6 +29,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from app.models import SystemSetting
+from app.services import security_events
 
 HOLD_KEY = "auth_hold"
 DEFAULT_SECONDS = 60
@@ -40,6 +44,9 @@ def held(db: Session, now: datetime) -> bool:
 def hold(db: Session, now: datetime, retry_after: int | None) -> None:
     seconds = min(max(retry_after or DEFAULT_SECONDS, 1), MAX_SECONDS)
     with Session(db.get_bind()) as own:
+        if not held(own, now):  # not each request that was already on its way
+            detail = {"seconds": seconds}
+            security_events.record(own, security_events.AUTH_HOLD, now, detail=detail)
         own.execute(
             insert(SystemSetting)
             .values(key=HOLD_KEY, value=seconds, updated_at=now)
