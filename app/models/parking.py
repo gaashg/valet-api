@@ -170,6 +170,8 @@ class Booking(Base):
     vacated_by: Mapped[BookingActor | None] = mapped_column(str_enum(BookingActor))
     vacated_at: Mapped[datetime | None]
     cancelled_at: Mapped[datetime | None]
+    # The booker's "תודה" to the spot's owners (design 11.1.5): once per booking.
+    thanked_at: Mapped[datetime | None]
     # A short code such as "owner_cancelled" or "tenant_change", not free text.
     cancel_reason: Mapped[str | None] = mapped_column(sa.String(64))
     # The hash of the caller's Idempotency-Key (app/api/idempotency.py): a retry of the

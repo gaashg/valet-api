@@ -55,6 +55,7 @@ from app.services.spots import (
     only_active,
     residents_of,
 )
+from app.strings import SOMEONE
 from app.timeslots import SLOT, Interval, ceil_slot, floor_slot, local_to_utc
 
 EXCLUSION_VIOLATION = "23P01"
@@ -406,6 +407,36 @@ def vacate(
     if Interval.of(booking.period).start > now:
         raise ApiError(409, "NOT_STARTED")
     end_now(db, booking, spot, BookingActor.BOOKER, now)
+    db.commit()
+    return booking
+
+
+def thank(
+    db: Session, building: Building, user_id: uuid.UUID, booking_id: uuid.UUID, now: datetime
+) -> Booking:
+    """ "תודה" (design 11.1.5, web CR-33 row 4): the booker thanks the spot's owners once
+    the booking started, ended or not. Once per booking: a second tap sends nothing more.
+    Only the booking is locked (locking order step 6): nothing here frees or takes a spot.
+    """
+    booking = db.scalar(
+        sa.select(Booking)
+        .where(Booking.id == booking_id, Booking.building_id == building.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if booking is None:
+        raise ApiError(404, "BOOKING_NOT_FOUND")
+    spot = db.get_one(Spot, booking.spot_id)
+    if booking.user_id != user_id:
+        if user_id in residents_of(spot):
+            raise ApiError(403, "NOT_YOUR_BOOKING")
+        raise ApiError(404, "BOOKING_NOT_FOUND")  # don't confirm it exists
+    if booking.status == BookingStatus.CANCELLED or Interval.of(booking.period).start > now:
+        raise ApiError(409, "CANT_THANK")
+    if booking.thanked_at is None:
+        booking.thanked_at = now
+        name = first_name(db.get(Profile, user_id)) or SOMEONE
+        notifications.notify_spot_thanks(db, booking, spot, name, now)
     db.commit()
     return booking
 

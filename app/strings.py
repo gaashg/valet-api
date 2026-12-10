@@ -72,6 +72,7 @@ ERRORS: dict[str, str] = {
     "BOOKING_CLOSED": "ההזמנה כבר הסתיימה או בוטלה.",
     "BOOKING_STARTED": "ההזמנה כבר התחילה, ולכן אי אפשר לבטל אותה.",
     "NOT_STARTED": "ההזמנה עוד לא התחילה. אפשר לבטל אותה.",
+    "CANT_THANK": "אפשר להודות רק על הזמנה שהתחילה ולא בוטלה.",
     "REASON_REQUIRED": "צריך לבחור סיבה לביטול.",
     "LIMIT_REACHED": "אי אפשר להוסיף עוד: הגעת למספר המרבי.",
     "RATE_LIMITED": "יותר מדי ניסיונות. אפשר לנסות שוב בעוד כמה דקות.",
@@ -246,6 +247,11 @@ NOTIFICATIONS: dict[str, dict[str, str]] = {
         "title": "ההזמנה של חנייה {spot} בוטלה",
         "body": "{when}. היא בוטלה מיד אחרי שנעשתה, והחנייה פנויה שוב.",
     },
+    # "תודה" from the booker (design 11.1.5). The name is only in NOTIFICATIONS_IN_APP.
+    "spot_thanks": {
+        "title": "תודה על חנייה {spot}!",
+        "body": "{when}",
+    },
     "join_request": {
         "title": "בקשת הצטרפות חדשה ממתינה לאישור",
         "body": "אפשר לאשר אותה במסך הדיירים.",
@@ -413,6 +419,7 @@ NOTIFICATIONS_IN_APP = {
         "body": "ההודעה על חנייה {spot} נשלחה לכל הדיירים בבניין.",
     },
     "member_renamed": {"title": "שינוי שם של דייר", "body": "השם הקודם: {old}. השם החדש: {name}."},
+    "spot_thanks": {"title": "{name}: תודה על חנייה {spot}!", "body": "{when}"},
 }
 # A stored notification that no longer renders, in the notification center.
 NOTIFICATION_UNREADABLE = {"title": "התראה", "body": "אי אפשר להציג את התוכן של ההתראה הזו."}

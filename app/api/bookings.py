@@ -91,6 +91,7 @@ class MyBookingOut(BookingOut):
     # The guest link that shows this booking, while it works (design 7.10).
     guest_pass_id: uuid.UUID | None = None
     guest_claimed_at: datetime | None = None  # the guest marked "חניתי כאן"
+    thanked: bool = False  # the booker said "תודה" to the owners (design 11.1.5)
 
 
 class MyBookingsOut(BaseModel):
@@ -172,6 +173,7 @@ def _mine(item: service.MyBooking, live: set[uuid.UUID]) -> MyBookingOut:
         extend_until=item.extend_until,
         guest_pass_id=booking.guest_pass_id if booking.guest_pass_id in live else None,
         guest_claimed_at=booking.claimed_at if booking.for_guest else None,
+        thanked=booking.thanked_at is not None,
     )
 
 
@@ -264,6 +266,19 @@ def cancel(
 def vacate(booking_id: uuid.UUID, member: ActiveMember, db: DbSession, now: Now) -> MyBookingOut:
     """ "פיניתי": end a running booking now. The spot is free again at once."""
     booking = service.vacate(db, member.building, member.user_id, booking_id, now)
+    notifications.send_pending(db, now)
+    return _one(db, member, booking, now)
+
+
+@router.post(
+    "/{booking_id}/thanks",
+    response_model=MyBookingOut,
+    responses=error_responses(401, 403, 404, 409),
+)
+def thank(booking_id: uuid.UUID, member: ActiveMember, db: DbSession, now: Now) -> MyBookingOut:
+    """ "תודה" to whoever held the spot when the booking started, once per booking, from
+    its start on (design 11.1.5). A repeat answers the same and sends nothing more."""
+    booking = service.thank(db, member.building, member.user_id, booking_id, now)
     notifications.send_pending(db, now)
     return _one(db, member, booking, now)
 

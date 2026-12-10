@@ -47,7 +47,7 @@ from app.notify.messages import KINDS, Message, render, unreadable
 from app.notify.telegram import Button, TelegramBot, TelegramResult
 from app.notify.webpush import MAX_PLAINTEXT, PayloadTooLarge, PushResult, PushSender, Subscription
 from app.services import mail_budget
-from app.services.spots import active_residents_of
+from app.services.spots import active_residents_of, assigned_since
 from app.strings import TELEGRAM
 from app.text import cut_text
 from app.timeslots import DEFAULT_TIMEZONE, Interval
@@ -190,6 +190,17 @@ def notify_spot_booked(db: Session, booking: Booking, spot: Spot, now: datetime)
                 building_id=booking.building_id,
                 now=now,
             )
+
+
+def notify_spot_thanks(db: Session, booking: Booking, spot: Spot, name: str, now: datetime) -> None:
+    """ "תודה" from the booker (design 11.1.5), to whoever held the spot when the booking
+    started. The name shows only in the notification center (DR-13)."""
+    start = Interval.of(booking.period).start
+    content = {"spot": spot.number, **_period(booking), "name": name}
+    for user_id in sorted(active_residents_of(db, spot) - {booking.user_id}):
+        since = assigned_since(spot, user_id)
+        if since is None or since <= start:
+            notify(db, user_id, "spot_thanks", content, building_id=booking.building_id, now=now)
 
 
 def notify_booking_undone(db: Session, booking: Booking, spot: Spot, now: datetime) -> None:

@@ -124,6 +124,90 @@ def test_an_undo_tells_the_owner_who_heard_of_the_booking(
     assert kinds(client, people["booker"]) == []
 
 
+def test_thanks_reach_the_owner_once_from_the_start(
+    client: TestClient,
+    clock: Clock,
+    db: Session,
+    people: dict,
+    spots: list[Spot],
+    channels: FakeChannels,
+) -> None:
+    """Design 11.1.5 (web CR-33 row 4): "תודה" from the booker, once the booking started."""
+    device = subscribe(client, people["owner7"])
+    free(db, spots[0], at(10), at(12))
+    booker = bearer(people["booker"].user_id)
+    booking_id = book(client, people["booker"], spots[0], at(10), at(12))
+    thanks = f"/api/bookings/{booking_id}/thanks"
+    early = client.post(thanks, headers=booker)
+    assert early.status_code == 409 and early.json()["code"] == "CANT_THANK"
+
+    clock.now = at(10.5)
+    for _ in range(2):  # a second tap sends nothing more
+        response = client.post(thanks, headers=booker)
+        assert response.status_code == 200, response.text
+        assert response.json()["thanked"] is True
+
+    _, thanked = channels.push_service.to(device)
+    assert thanked["title"] == "תודה על חנייה 7!"
+    assert thanked["body"] == "היום 12:00–14:00"
+    assert thanked["silent"] is True
+    assert "דנה" not in json.dumps(thanked, ensure_ascii=False)  # lock-screen safe
+    item = center(client, people["owner7"])["items"][0]
+    assert item["kind"] == "spot_thanks"
+    assert item["title"] == "דנה: תודה על חנייה 7!"
+    assert kinds(client, people["owner7"]) == ["spot_thanks", "spot_booked"]
+    assert kinds(client, people["booker"]) == []
+    mine = client.get("/api/bookings", headers=booker).json()["bookings"]
+    assert [b["thanked"] for b in mine] == [True]
+
+
+def test_only_the_booker_thanks_and_not_for_a_cancelled_booking(
+    client: TestClient, clock: Clock, db: Session, people: dict, spots: list[Spot]
+) -> None:
+    free(db, spots[0], at(10), at(12))
+    free(db, spots[1], at(11), at(13))
+    booker = bearer(people["booker"].user_id)
+    started = book(client, people["booker"], spots[0], at(10), at(12))
+    cancelled = book(client, people["booker"], spots[1], at(11), at(13))
+    clock.now = at(10.5)
+    response = client.post(f"/api/bookings/{cancelled}/cancel", json={}, headers=booker)
+    assert response.status_code == 200, response.text
+
+    for who, status in (("owner7", 403), ("owner12", 404), ("admin", 404)):
+        response = client.post(
+            f"/api/bookings/{started}/thanks", headers=bearer(people[who].user_id)
+        )
+        assert response.status_code == status, who
+    response = client.post(f"/api/bookings/{cancelled}/thanks", headers=booker)
+    assert response.status_code == 409 and response.json()["code"] == "CANT_THANK"
+    response = client.post(f"/api/bookings/{uuid.uuid4()}/thanks", headers=booker)
+    assert response.status_code == 404
+    assert "spot_thanks" not in [row.kind for row in rows(db)]
+
+
+def test_thanks_go_to_who_held_the_spot_at_the_start(
+    client: TestClient,
+    clock: Clock,
+    db: Session,
+    building: Building,
+    people: dict,
+    spots: list[Spot],
+) -> None:
+    free(db, spots[0], at(10), at(12))
+    booking_id = book(client, people["booker"], spots[0], at(10), at(12))
+    newcomer = make_profile(db, "newcomer@example.org", name="רון")
+    make_member(db, building, newcomer)
+    assign(spots[0], newcomer.user_id, at(11))
+    db.commit()
+    clock.now = at(13)  # after the end, too
+    response = client.post(
+        f"/api/bookings/{booking_id}/thanks", headers=bearer(people["booker"].user_id)
+    )
+    assert response.status_code == 200, response.text
+    assert kinds(client, people["owner7"]) == ["spot_thanks", "spot_booked"]
+    assert kinds(client, newcomer) == []
+
+
 def test_the_owner_may_turn_off_spot_booked(
     client: TestClient, clock: Clock, db: Session, people: dict, spots: list[Spot]
 ) -> None:
