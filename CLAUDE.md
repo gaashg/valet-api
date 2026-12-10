@@ -44,6 +44,9 @@ app/
                    an emoji sequence or a flag
   storage.py       Supabase Storage client for floor plans (private bucket, signed links)
   errors.py        the error model: ApiError(status, code) -> {"code", "message"}
+  error_codes.py   every error code with its statuses and a one-line meaning (design 9.2
+                   points here); a new code goes here and in strings.ERRORS, and
+                   tests/test_error_codes.py checks each ApiError call's status
   ratelimit.py     in-memory limits per address: every route, and the public guest routes
   middleware.py    security headers on every response, and the every-route limit
   timefloor.py     login and the auth email routes answer no sooner than a floor, so

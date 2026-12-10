@@ -26,7 +26,6 @@ ERRORS: dict[str, str] = {
     "INVALID_EMAIL": "כתובת המייל לא תקינה.",
     "MFA_REQUIRED": "הפעולה הזו דורשת אימות דו-שלבי.",
     "MFA_INVALID_CODE": "הקוד לא נכון. אפשר לנסות שוב.",
-    "PROFILE_INCOMPLETE": "צריך להשלים שם וטלפון.",
     "NOT_ACTIVE_MEMBER": "החשבון עוד לא פעיל בבניין.",
     "NO_BUILDING": "החשבון לא משויך לבניין.",
     "ADULT_REQUIRED": "המערכת מיועדת לבני 18 ומעלה.",

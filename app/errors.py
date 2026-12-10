@@ -7,7 +7,10 @@
 #
 # Additional terms under Section 7(b): see the NOTICE file.
 
-"""The error model (design 9.2): every error is a code and a Hebrew message."""
+"""The error model (design 9.2): every error is a code and a Hebrew message.
+
+The codes, their statuses and meanings are listed in app/error_codes.py.
+"""
 
 import logging
 
