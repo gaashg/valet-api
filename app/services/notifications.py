@@ -39,6 +39,7 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.mail.sender import batch as mail_batch
+from app.mail.sender import failure as mail_failure
 from app.mail.templates import render as render_email
 from app.models import Booking, Building, Notification, Profile, Role, Spot
 from app.models.enums import BookingStatus, MemberRole, MemberStatus, NotificationChannel
@@ -437,7 +438,7 @@ def _email(
     try:
         channel_config.get_channels().mailer.send(profile.email, render_email(template, **values))
     except Exception as error:
-        log.warning("notification email failed (%s)", type(error).__name__)
+        log.warning("notification email failed (%s)", mail_failure(error))
         return "failed"
     return "sent"
 

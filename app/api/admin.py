@@ -23,7 +23,7 @@ from pydantic import BaseModel, Field
 from app.auth.access import BuildingAdmin, DbSession, require_fresh_mfa
 from app.auth.gotrue import GoTrueClient, get_gotrue_factory
 from app.errors import ApiError, error_responses
-from app.mail.sender import Mailer, get_mailer
+from app.mail.sender import Mailer, failure, get_mailer
 from app.mail.templates import render
 from app.models import Invite, Profile, Role
 from app.models.enums import InviteKind, MemberRole, MemberStatus
@@ -214,7 +214,7 @@ def create_invite(
             mailer.send(email, render("building_invite", building=admin.building.name, link=link))
             emailed = True
         except Exception as error:  # the admin can still share the link
-            log.warning("invite email failed (%s)", type(error).__name__)
+            log.warning("invite email failed (%s)", failure(error))
     return InviteCreatedOut(id=invite.id, link=link, expires_at=invite.expires_at, emailed=emailed)
 
 

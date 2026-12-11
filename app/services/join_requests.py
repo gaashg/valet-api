@@ -37,7 +37,7 @@ from sqlalchemy.orm import Session
 from app.auth.gotrue import AuthServiceError, AuthServiceUnavailable, GoTrueClient
 from app.config import get_settings
 from app.errors import ApiError
-from app.mail.sender import Mailer
+from app.mail.sender import Mailer, failure
 from app.mail.templates import render
 from app.models import Building, JoinRequest, Profile, Role, Spot
 from app.models.enums import MemberRole, MemberStatus
@@ -93,7 +93,7 @@ def send_code(db: Session, mailer: Mailer, email: str, now: datetime) -> None:
     try:
         mailer.send(email, message)
     except Exception as error:
-        log.warning("join code email failed (%s)", type(error).__name__)
+        log.warning("join code email failed (%s)", failure(error))
 
 
 # --- the request -----------------------------------------------------------------------
@@ -361,7 +361,7 @@ def send_answer(
     try:
         mailer.send(answered.email, message)
     except Exception as error:
-        log.warning("join answer email failed (%s)", type(error).__name__)
+        log.warning("join answer email failed (%s)", failure(error))
 
 
 # --- retention -----------------------------------------------------------------------------

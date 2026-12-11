@@ -13,6 +13,7 @@ Sending is synchronous and quick: the Send Email hook has to answer Supabase wit
 5 seconds, so every network step has a short timeout.
 """
 
+import re
 import smtplib
 import ssl
 import threading
@@ -61,7 +62,11 @@ class GmailMailer:
         context = ssl.create_default_context()
         smtp = smtplib.SMTP_SSL(SMTP_HOST, SMTP_PORT, timeout=SMTP_TIMEOUT_SECONDS, context=context)
         try:
-            smtp.login(self._address, self._password)
+            # AUTH LOGIN, not smtplib's PLAIN: Gmail answers a refused PLAIN login by
+            # hanging up (SMTPServerDisconnected), which hides why; LOGIN gets the reply.
+            smtp.ehlo()
+            smtp.user, smtp.password = self._address, self._password
+            smtp.auth("LOGIN", smtp.auth_login, initial_response_ok=False)
         except BaseException:
             smtp.close()
             raise
@@ -127,5 +132,24 @@ def get_mailer() -> Mailer:
     password = settings.gmail_app_password.get_secret_value() if settings.gmail_app_password else ""
     if not settings.gmail_address or not password:
         return UnconfiguredMailer()
-    # Google shows app passwords in groups of four, with spaces.
-    return GmailMailer(settings.gmail_address, password.replace(" ", ""), settings.mail_from_name)
+    # Google shows app passwords in groups of four, with spaces; a paste can add a newline.
+    return GmailMailer(
+        settings.gmail_address.strip(), "".join(password.split()), settings.mail_from_name
+    )
+
+
+_STATUS = re.compile(r"\d\.\d{1,3}\.\d{1,3}")
+
+
+def failure(error: BaseException) -> str:
+    """A failed send, for the log: the exception's type, and for an SMTP reply its code
+    and status (such as "535 5.7.8", a refused login). Never the reply's text, which can
+    name the address."""
+    if isinstance(error, smtplib.SMTPResponseException):
+        raw = error.smtp_error
+        text = raw.decode(errors="replace") if isinstance(raw, bytes) else str(raw)
+        status = _STATUS.match(text)
+        return " ".join(
+            [type(error).__name__, str(error.smtp_code), *([status.group()] if status else [])]
+        )
+    return type(error).__name__

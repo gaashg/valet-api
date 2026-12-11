@@ -14,6 +14,7 @@ from typing import Any, ClassVar
 
 import pytest
 
+from app.config import get_settings
 from app.mail.sender import (
     SMTP_HOST,
     SMTP_PORT,
@@ -21,6 +22,7 @@ from app.mail.sender import (
     MailNotConfigured,
     UnconfiguredMailer,
     batch,
+    failure,
     get_mailer,
 )
 from app.mail.templates import render
@@ -83,8 +85,15 @@ class FakeSMTP:
     def __exit__(self, *_: object) -> None:
         pass
 
-    def login(self, user: str, password: str) -> None:
-        self.logged_in = (user, password)
+    def ehlo(self) -> None:
+        pass
+
+    def auth_login(self, challenge: bytes | None = None) -> str:
+        return ""
+
+    def auth(self, mechanism: str, authobject: Any, *, initial_response_ok: bool = True) -> None:
+        assert mechanism == "LOGIN"  # Gmail hangs up on a refused PLAIN login, with no reason
+        self.logged_in = (self.user, self.password)
 
     def send_message(self, message: Any) -> None:
         if self.dropped:
@@ -140,3 +149,27 @@ def test_without_gmail_settings_sending_fails() -> None:
     assert isinstance(mailer, UnconfiguredMailer)
     with pytest.raises(MailNotConfigured):
         mailer.send("dana@example.org", render("signup", link=LINK, code="1"))
+
+
+def test_a_failure_is_logged_with_the_smtp_code_but_not_the_reply() -> None:
+    refused = smtplib.SMTPAuthenticationError(
+        535, b"5.7.8 Username and Password not accepted for system@gmail.com"
+    )
+    assert failure(refused) == "SMTPAuthenticationError 535 5.7.8"
+    assert failure(smtplib.SMTPServerDisconnected("closed")) == "SMTPServerDisconnected"
+    assert failure(TimeoutError()) == "TimeoutError"
+
+
+def test_the_app_password_loses_its_spaces_and_newlines(monkeypatch: pytest.MonkeyPatch) -> None:
+    FakeSMTP.instances.clear()
+    monkeypatch.setattr(smtplib, "SMTP_SSL", FakeSMTP)
+    monkeypatch.setenv("GMAIL_ADDRESS", "system@gmail.com ")
+    monkeypatch.setenv("GMAIL_APP_PASSWORD", "abcd efgh ijkl mnop\n")
+    get_settings.cache_clear()
+    get_mailer.cache_clear()
+    try:
+        get_mailer().send("dana@example.org", render("magiclink", link=LINK, code="1"))
+    finally:
+        get_settings.cache_clear()
+        get_mailer.cache_clear()
+    assert FakeSMTP.instances[0].logged_in == ("system@gmail.com", "abcdefghijklmnop")
