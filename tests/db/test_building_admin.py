@@ -366,6 +366,90 @@ def test_new_join_code_replaces_the_old(
     assert response.status_code == 200
 
 
+def test_the_admin_names_the_building_then_renames_it(
+    client: TestClient, db: Session, building: Building, as_admin: dict[str, str]
+) -> None:
+    """A new building's name is the system admin's working name until its admin saves one
+    (2026-12-11): the admin area asks for it first, and the settings rename it later."""
+    assert client.get("/api/admin/building", headers=as_admin).json()["named"] is False
+
+    # Keeping the working name counts as naming it.
+    response = client.put(
+        "/api/admin/building/name", json={"name": " Test   building "}, headers=as_admin
+    )
+    assert response.status_code == 200
+    assert response.json()["name"] == "Test building"
+    assert response.json()["named"] is True
+    db.refresh(building)
+    named_at = building.named_at
+    assert named_at is not None
+
+    response = client.put("/api/admin/building/name", json={"name": "הרצל 12"}, headers=as_admin)
+    assert response.json()["name"] == "הרצל 12"
+    db.refresh(building)
+    assert building.name == "הרצל 12"
+    assert building.named_at == named_at  # the first time it was named
+
+    # The same name again changes nothing, and logs nothing.
+    client.put("/api/admin/building/name", json={"name": "הרצל 12"}, headers=as_admin)
+    entries = db.scalars(sa.select(AuditLog).where(AuditLog.action == "building.name")).all()
+    assert len(entries) == 2
+    log = client.get("/api/admin/audit", headers=as_admin).json()
+    shown = [item for item in log["items"] if item["action"] == "building.name"]
+    assert shown[0]["details"] == {"building_name": "הרצל 12"}
+
+    # The app shows the new name.
+    me = client.get("/api/me", headers=as_admin).json()
+    assert me["memberships"][0]["building_name"] == "הרצל 12"
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "א",  # too short
+        "   ",
+        "א" * 61,  # too long
+        "הרצל 12\nBcc: x@example.org",  # a line break would reach an email subject
+        "הרצל\t12",
+        "\u202eהרצל 12",  # a direction override
+        "הרצל\u200f 12",  # a direction mark
+    ],
+)
+def test_a_bad_building_name_is_refused(
+    client: TestClient, db: Session, building: Building, as_admin: dict[str, str], name: str
+) -> None:
+    response = client.put("/api/admin/building/name", json={"name": name}, headers=as_admin)
+    assert response.status_code == 422
+    assert code(response) == "VALIDATION_ERROR"
+    db.refresh(building)
+    assert building.name == "Test building"
+    assert building.named_at is None
+
+
+def test_only_the_buildings_admin_names_it(
+    client: TestClient,
+    db: Session,
+    building: Building,
+    other_building: Building,
+    resident: Profile,
+) -> None:
+    response = client.put(
+        "/api/admin/building/name", json={"name": "שלי"}, headers=bearer(resident.user_id)
+    )
+    assert response.status_code == 403
+    # The admin of another building changes only their own.
+    other_admin = make_profile(db, "other-admin@example.org")
+    make_member(db, other_building, other_admin, role=MemberRole.BUILDING_ADMIN)
+    response = client.put(
+        "/api/admin/building/name",
+        json={"name": "אחר"},
+        headers=bearer(other_admin.user_id, aal="aal2"),
+    )
+    assert response.status_code == 200
+    db.refresh(building)
+    assert building.name == "Test building"
+
+
 def test_admin_appoints_another_admin(
     client: TestClient, db: Session, building: Building, as_admin: dict[str, str]
 ) -> None:

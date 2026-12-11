@@ -93,6 +93,9 @@ class Building(Base):
     timezone: Mapped[str] = mapped_column(sa.String(64), server_default="Asia/Jerusalem")
     settings: Mapped[dict[str, Any]] = mapped_column(server_default=sa.text("'{}'::jsonb"))
     created_at: Mapped[datetime] = now_column()
+    # When a building admin first saved the name. Until then the name is the system
+    # admin's working name, and the admin area asks for it first (2026-12-11).
+    named_at: Mapped[datetime | None]
 
     def building_settings(self) -> BuildingSettings:
         """This building's values over the code defaults. It ignores the system admin's

@@ -24,6 +24,7 @@ from app.errors import ApiError, error_responses
 from app.models import Booking, BuildingRequest, BuildingSettings, JoinRequest, Role, Spot
 from app.models.enums import BLOCKING_BOOKING_STATUSES, BookingStatus, MemberStatus, RequestStatus
 from app.services import audit, notifications
+from app.services.buildings import BuildingName, save_name
 from app.services.members import new_join_code
 from app.services.settings import effective_settings, locked_fields, update_building_settings
 from app.timeslots import Now
@@ -96,6 +97,8 @@ def dashboard(admin: BuildingAdmin, db: DbSession, now: Now) -> DashboardOut:
 class BuildingOut(BaseModel):
     id: uuid.UUID
     name: str
+    # False until a building admin saves the name: the admin area asks for it first.
+    named: bool
     join_code: str
     timezone: str
 
@@ -104,8 +107,28 @@ class BuildingOut(BaseModel):
 def get_building(admin: BuildingAdmin) -> BuildingOut:
     building = admin.building
     return BuildingOut(
-        id=building.id, name=building.name, join_code=building.join_code, timezone=building.timezone
+        id=building.id,
+        name=building.name,
+        named=building.named_at is not None,
+        join_code=building.join_code,
+        timezone=building.timezone,
     )
+
+
+class BuildingNameIn(BaseModel):
+    name: BuildingName
+
+
+@router.put("/building/name", response_model=BuildingOut, responses=error_responses(401, 403, 422))
+def save_building_name(
+    body: BuildingNameIn, admin: BuildingAdmin, db: DbSession, now: Now
+) -> BuildingOut:
+    """Name the building on first opening the admin area, or rename it later. The name
+    shows in emails, notifications, the join screen and the guest page: 2 to 60
+    characters, with no line breaks or direction marks (422 VALIDATION_ERROR)."""
+    save_name(db, admin.building, admin.user_id, body.name, now)
+    db.commit()
+    return get_building(admin)
 
 
 @router.post("/building/join-code", response_model=BuildingOut, responses=ADMIN_ERRORS)

@@ -62,6 +62,8 @@ app/
                    its tokens in httpOnly cookies, not in the answer (open issue 28)
   services/        business logic the routers call (accounts, members, spots, maps,
                    settings, availability and search, bookings, notifications, audit;
+                   buildings: the building's name rules, for create-building and the
+                   admin's rename (the admin area asks a new building's admin first);
                    ending: reminders and overstay in the tick; occupied: "my spot is
                    taken" reports; parking_requests: asking the building for spots;
                    guests: guest links, "חניתי כאן" and "פיניתי" without an account;

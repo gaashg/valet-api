@@ -54,6 +54,7 @@ from app.services import (
     security_events,
 )
 from app.services.accounts import find_profile
+from app.services.buildings import clean_building_name
 from app.services.members import appoint_admin, new_join_code
 from app.storage import StorageClient, StorageUnavailable, get_storage
 from app.timeslots import utc_now
@@ -64,6 +65,11 @@ class CliError(Exception):
 
 
 def create_building(db: Session, name: str, join_code: str | None) -> str:
+    """The name is a working name: the building admin keeps or changes it in the app."""
+    try:
+        name = clean_building_name(name)
+    except ValueError as error:
+        raise CliError(str(error)) from None
     building = Building(name=name, join_code=(join_code or new_join_code()).upper())
     db.add(building)
     db.flush()

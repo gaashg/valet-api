@@ -84,6 +84,7 @@ DETAIL_KEYS = (
     "cancelled",
     "rules",
     "date",
+    "building_name",
 )
 # Lists of user ids in the details, shown as names.
 PEOPLE_KEYS = ("added", "removed")

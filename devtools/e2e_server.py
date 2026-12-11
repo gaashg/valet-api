@@ -145,7 +145,7 @@ def build_app(database_url: str, web_origin: str):
 
         now = datetime.now(UTC)
         with Session(engine, expire_on_commit=False) as db:
-            building = Building(name=BUILDING_NAME, join_code=JOIN_CODE)
+            building = Building(name=BUILDING_NAME, join_code=JOIN_CODE, named_at=now)
             db.add(building)
             db.flush()
             spots = {n: Spot(building_id=building.id, number=n, floor="-1") for n in SPOTS}
@@ -214,6 +214,13 @@ def build_app(database_url: str, web_origin: str):
             profile.privacy_version = None
             profile.privacy_accepted_at = None
             profile.adult_confirmed_at = None
+            db.commit()
+
+    @e2e.post("/forget-name")
+    def forget_name() -> None:
+        """As if no building admin saved the name yet: a new building (2026-12-11)."""
+        with Session(engine) as db:
+            db.execute(sa.update(Building).values(named_at=None))
             db.commit()
 
     @e2e.post("/forget-factor")

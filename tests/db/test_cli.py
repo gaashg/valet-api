@@ -36,8 +36,11 @@ def run(engine: sa.Engine):
 
 
 def test_create_building_and_spots(run, db: Session, capsys: pytest.CaptureFixture[str]) -> None:
-    assert run("create-building", "הדקל 5") == 0
+    assert run("create-building", "א") == 1  # the app's name rules: 2 to 60 characters
+    assert run("create-building", " הדקל   5 ") == 0
     building = db.scalars(sa.select(Building)).one()
+    assert building.name == "הדקל 5"
+    assert building.named_at is None  # a working name, until the building admin saves one
     assert len(building.join_code) == 8
     assert building.join_code in capsys.readouterr().out
     assert run("add-spots", str(building.id), "1", "2", "2", "--floor", "-1") == 0
