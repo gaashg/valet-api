@@ -45,6 +45,21 @@ def get_engine() -> sa.Engine:
 
 
 @cache
+def get_retention_engine() -> sa.Engine:
+    """The audit-log purge's connection, as app_retention (RETENTION_DATABASE_URL). Without
+    that setting, the main one: tests and local runs, where one role may do it all."""
+    url = get_settings().retention_database_url
+    if url is None:
+        return get_engine()
+    return create_db_engine(url.get_secret_value(), pool_size=1, max_overflow=0)
+
+
+def retention_session() -> Session:
+    """A session of its own, on the purge's connection. Commit it before it closes."""
+    return Session(get_retention_engine(), expire_on_commit=False)
+
+
+@cache
 def _session_factory() -> sessionmaker[Session]:
     return sessionmaker(bind=get_engine(), expire_on_commit=False)
 

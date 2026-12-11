@@ -90,6 +90,7 @@ def _production(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("ENVIRONMENT", "production")
     monkeypatch.setenv("GMAIL_ADDRESS", "sender@example.invalid")
     monkeypatch.setenv("GMAIL_APP_PASSWORD", "app-password")
+    monkeypatch.setenv("RETENTION_DATABASE_URL", "postgresql://app_retention:pw@db.invalid/db")
     for name in ("AUTH_EMAIL_FLOOR_SECONDS", "AUTH_LOGIN_FLOOR_SECONDS"):
         monkeypatch.delenv(name)  # the defaults
 
@@ -103,6 +104,7 @@ def test_production_settings_load(monkeypatch: pytest.MonkeyPatch) -> None:
     ("name", "value"),
     [
         ("GMAIL_APP_PASSWORD", ""),  # empty counts as missing
+        ("RETENTION_DATABASE_URL", ""),  # the purge's own role (design review DR-5)
         ("APP_BASE_URL", ""),  # the localhost default isn't https
         ("APP_BASE_URL", "http://app.example.invalid"),
         ("SEND_EMAIL_HOOK_SECRET", "v1,whsec_not base64!"),
@@ -117,6 +119,13 @@ def test_production_refuses_bad_values(
     monkeypatch.setenv(name, value)
     with pytest.raises(ValidationError):
         Settings(_env_file=None)  # type: ignore[call-arg]
+
+
+def test_the_purges_url_is_read_like_the_main_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    _production(monkeypatch)
+    url = Settings(_env_file=None).retention_database_url  # type: ignore[call-arg]
+    assert url is not None
+    assert url.get_secret_value().startswith("postgresql+psycopg://app_retention:")
 
 
 def test_vercel_production_needs_production_environment(monkeypatch: pytest.MonkeyPatch) -> None:

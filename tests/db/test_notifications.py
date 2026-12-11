@@ -288,6 +288,7 @@ def test_only_active_owners_hear_and_show(
         "bookings"
     ]
     assert [owner["first_name"] for owner in item["owners"]] == ["נועה"]
+    clock.now += timedelta(minutes=1)  # the center lists by time: no tie
     response = client.post(
         f"/api/admin/bookings/{booking_id}/cancel",
         json={"reason": "maintenance"},

@@ -95,8 +95,8 @@ app/
                    passwords that sign-up and reset refuse (open issue 11a)
 migrations/        Alembic; versions/NNNN_<slug>.py
 ops/               what the admin runs by hand: tick-schedule.sql (pg_cron, once per
-                   Supabase project), gmail-cleanup.gs (deletes old sent mail in the
-                   system Gmail)
+                   Supabase project), db-roles.sql (the roles' grants, again after a
+                   restore), gmail-cleanup.gs (deletes old sent mail in the system Gmail)
 vercel.json        the region (fra1, next to the database) and the daily keepalive cron
 devtools/          local-only helpers: portable PostgreSQL, the license header tool,
                    e2e_server.py (the real API for the web app's Playwright tests, with
@@ -130,6 +130,7 @@ Spot residents: each entry of `spots.assigned_residents` is `{"user": <id>, "sin
 
 - **Database rules.** The only rule in the database is `bookings_no_overlap`. There are no CHECK constraints, no native enums, no triggers and no SQL functions. Statuses are plain text, and Python validates them.
 - **RLS.** Every new table gets `ENABLE ROW LEVEL SECURITY`, with no policies, in its migration. `tests/db/test_schema.py` fails otherwise.
+- **Roles (design review DR-5, migration 0018).** The server runs as `app_rw`: rows only, with no schema changes, and on `audit_log` only `SELECT` and `INSERT`. The daily audit-log purge runs as `app_retention` (`RETENTION_DATABASE_URL`, `retention_session()`). The backup reads as `app_backup`. All three skip RLS (`BYPASSRLS`). A new table gets their grants through the default privileges, so a migration adds none, unless a role must not have them (as `audit_log` does). Migrations, and the setup, rotation and kill switch commands, run as the owner. `tests/db/test_database_roles.py` checks every table's grants.
 - **Migrations.**
   - Keep them backward compatible with the code that is live. Expand first, and contract in a later release.
   - A new migration raises `SCHEMA_HEAD` in `app/api/schema_gate.py` (a test checks it). Run it on production before pushing the code that needs it: until then, that code answers 503 MAINTENANCE.
@@ -167,3 +168,5 @@ Spot residents: each entry of `spots.assigned_residents` is `{"user": <id>, "sin
 1. `TEST_DATABASE_URL`, used in CI. The database name must contain "test".
 2. Portable PostgreSQL 17 binaries in `../.tools/pgsql/bin`, or `PG_BIN_DIR`. A throwaway server starts in a temp folder.
 3. Neither: DB tests are skipped.
+
+The `engine` and `db` fixtures connect as `app_rw`, like the server in production, so a test that needs a grant the server lacks fails. A test that migrates, changes the schema or runs a command meant for the owner uses `owner_engine`. The purge uses `retention_engine`, as `app_retention`.

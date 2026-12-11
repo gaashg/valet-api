@@ -32,7 +32,7 @@ from app.errors import ApiError
 from app.timeslots import Now
 
 # The newest migration in migrations/versions/. tests/db/test_schema_gate.py checks it.
-SCHEMA_HEAD = "0017"
+SCHEMA_HEAD = "0018"
 RECHECK = timedelta(minutes=1)
 
 

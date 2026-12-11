@@ -79,6 +79,12 @@ class Settings(DatabaseSettings):
     # modified copy that runs as a service must point this at its own source.
     source_code_url: str = "https://github.com/gaashg/valet-api"
 
+    # The daily audit-log purge connects as its own role, app_retention: the server's own
+    # role, app_rw in DATABASE_URL, may only add to the audit log and read it (design
+    # review DR-5, migration 0018). Required in production. Unset elsewhere: the purge
+    # uses DATABASE_URL.
+    retention_database_url: SecretStr | None = None
+
     # --- Supabase Auth (design 6.4) ---------------------------------------------------
     # Optional so that tests and local tools run without them; required in production.
     supabase_url: str | None = None
@@ -126,6 +132,11 @@ class Settings(DatabaseSettings):
     # Set by Vercel itself to "1" in its functions.
     vercel: str | None = None
 
+    @field_validator("retention_database_url", mode="after")
+    @classmethod
+    def _normalize_retention(cls, value: SecretStr | None) -> SecretStr | None:
+        return SecretStr(normalize_database_url(value.get_secret_value())) if value else None
+
     @model_validator(mode="after")
     def _production_needs_everything(self) -> "Settings":
         # A forgotten ENVIRONMENT must not turn the production checks off.
@@ -158,6 +169,7 @@ class Settings(DatabaseSettings):
 
 
 _REQUIRED_IN_PRODUCTION = (
+    "retention_database_url",
     "supabase_url",
     "supabase_secret_key",
     "auth_alias_domain",

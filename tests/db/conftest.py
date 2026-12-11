@@ -98,21 +98,52 @@ def pg_url(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
         shutil.rmtree(data_dir, ignore_errors=True)
 
 
+def as_role(url: str, role: str) -> str:
+    """The same database, with the session's role set at connect, as one of migration
+    0018's roles (design review DR-5). The test server's user may take any role."""
+    with_role = make_url(url).update_query_dict({"options": f"-c role={role}"})
+    return with_role.render_as_string(hide_password=False)
+
+
 @pytest.fixture(scope="session")
-def engine(pg_url: str) -> Iterator[sa.Engine]:
-    # The race tests hold up to 30 connections at once.
-    engine = create_db_engine(pg_url, pool_size=5, max_overflow=40)
+def owner_engine(pg_url: str) -> Iterator[sa.Engine]:
+    """The tables' owner: migrations, the cleanup after each test, schema changes, and the
+    commands the owner runs by hand with the owner's connection (key rotation)."""
+    engine = create_db_engine(pg_url, pool_size=2, max_overflow=8)
     migrate(engine)
     yield engine
     engine.dispose()
 
 
+@pytest.fixture(scope="session")
+def engine(pg_url: str, owner_engine: sa.Engine) -> Iterator[sa.Engine]:
+    """The server's role, app_rw, as in production: every DB test runs with its grants, so
+    a missing one fails here and not in the pilot (design review DR-5)."""
+    # The race tests hold up to 30 connections at once.
+    engine = create_db_engine(as_role(pg_url, "app_rw"), pool_size=5, max_overflow=40)
+    yield engine
+    engine.dispose()
+
+
+@pytest.fixture(scope="session")
+def retention_engine(pg_url: str, owner_engine: sa.Engine) -> Iterator[sa.Engine]:
+    """The audit-log purge's role, app_retention (RETENTION_DATABASE_URL in production)."""
+    engine = create_db_engine(as_role(pg_url, "app_retention"), pool_size=1, max_overflow=2)
+    yield engine
+    engine.dispose()
+
+
+@pytest.fixture(autouse=True)
+def retention_role(retention_engine: sa.Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("app.db.session.get_retention_engine", lambda: retention_engine)
+
+
 @pytest.fixture
-def db(engine: sa.Engine) -> Iterator[Session]:
+def db(engine: sa.Engine, owner_engine: sa.Engine) -> Iterator[Session]:
     with Session(engine, expire_on_commit=False) as session:
         yield session
     tables = ", ".join(Base.metadata.tables)
-    with engine.begin() as connection:
+    with owner_engine.begin() as connection:
         connection.execute(sa.text(f"TRUNCATE {tables} RESTART IDENTITY CASCADE"))
 
 

@@ -32,10 +32,10 @@ OLD = {
 }
 
 
-def test_stored_values_are_clamped_and_rounded(engine: sa.Engine, db: Session) -> None:
-    migrate(engine, "0010", down=True)
+def test_stored_values_are_clamped_and_rounded(owner_engine: sa.Engine, db: Session) -> None:
+    migrate(owner_engine, "0010", down=True)
     building_id = uuid.uuid4()
-    with engine.begin() as connection:
+    with owner_engine.begin() as connection:
         connection.execute(
             sa.text(
                 "INSERT INTO buildings (id, name, join_code, settings) "
@@ -50,7 +50,7 @@ def test_stored_values_are_clamped_and_rounded(engine: sa.Engine, db: Session) -
                 "('retention_requests_days', -1)"
             )
         )
-    migrate(engine)
+    migrate(owner_engine)
 
     building = db.get(Building, building_id)
     assert building is not None

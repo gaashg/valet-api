@@ -61,11 +61,13 @@ def gotrue(app: FastAPI) -> FakeGoTrue:
 
 
 @pytest.fixture
-def run(engine: sa.Engine, gotrue: FakeGoTrue):
+def run(owner_engine: sa.Engine, gotrue: FakeGoTrue):
+    # The owner runs these with the owner's connection: app_rw may not rewrite the audit
+    # log's entries (design review DR-5).
     def run(*argv: str) -> int:
         return main(
             list(argv),
-            session=lambda: Session(engine, expire_on_commit=False),
+            session=lambda: Session(owner_engine, expire_on_commit=False),
             gotrue=lambda: gotrue.client,
         )
 

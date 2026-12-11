@@ -14,7 +14,8 @@ Once a day, in the first tick after 02:00 in Israel:
 - Each building's old rows go, by its effective retention values (the system admin's
   global value, then the building's, then the default): bookings that ended or were
   cancelled, closed building requests, notifications, guest links after they expire or
-  are revoked. The audit log goes by the system admin's value alone (design review DR-4).
+  are revoked. The audit log goes by the system admin's value alone (design review DR-4),
+  on a connection of its own, as the database role app_retention (DR-5).
 - Fixed times, in every building (design review DR-2): availability windows a day after
   they end, recurring rules a day after their last date, and invites 30 days after they
   were used or expired.
@@ -44,6 +45,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from app.auth.gotrue import AuthServiceError, AuthServiceUnavailable, GoTrueClient
+from app.db import session as db_session
 from app.models import (
     AuditLog,
     Availability,
@@ -163,7 +165,6 @@ def _purge(
     db: Session,
     building_id: uuid.UUID | None,
     settings: BuildingSettings,
-    audit_months: int,
     now: datetime,
     *,
     with_building: bool,
@@ -203,13 +204,19 @@ def _purge(
             Notification.created_at < days(settings.retention_notifications_days),
         )
     ).rowcount
-    deleted += db.execute(
-        sa.delete(AuditLog).where(
-            mine(AuditLog.building_id),
-            AuditLog.created_at < months_before(now, audit_months),
-        )
-    ).rowcount
     db.commit()
+    return deleted
+
+
+def purge_audit_log(now: datetime, months: int) -> int:
+    """The audit log's old entries, in every building, by the system admin's value alone
+    (DR-4). On a connection of its own, as app_retention: the server's role may only add
+    to the log and read it (design 6.2, design review DR-5)."""
+    with db_session.retention_session() as audit_db:
+        deleted = audit_db.execute(
+            sa.delete(AuditLog).where(AuditLog.created_at < months_before(now, months))
+        ).rowcount
+        audit_db.commit()
     return deleted
 
 
@@ -243,13 +250,13 @@ def purge(db: Session, now: datetime) -> int:
     audit_months = audit_log_months(db)
     for building in db.scalars(sa.select(Building).order_by(Building.created_at)):
         settings = effective_settings(db, building)
-        deleted += _purge(db, building.id, settings, audit_months, now, with_building=True)
+        deleted += _purge(db, building.id, settings, now, with_building=True)
     defaults = BuildingSettings.model_validate(BuildingSettings().model_dump() | global_values(db))
-    deleted += _purge(db, None, defaults, audit_months, now, with_building=False)
+    deleted += _purge(db, None, defaults, now, with_building=False)
     deleted += _purge_fixed(db, now)
     deleted += attempts.purge(db, now)
     db.commit()
-    return deleted
+    return deleted + purge_audit_log(now, audit_months)
 
 
 def remove_departed(db: Session, now: datetime, auth_admin: AuthAdmin) -> int:

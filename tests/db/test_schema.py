@@ -40,15 +40,15 @@ def test_eighteen_tables() -> None:
     assert len(Base.metadata.tables) == 18
 
 
-def test_models_match_migrations(engine: sa.Engine) -> None:
+def test_models_match_migrations(owner_engine: sa.Engine) -> None:
     """A model change without a migration fails here."""
-    with engine.connect() as connection:
+    with owner_engine.connect() as connection:
         context = MigrationContext.configure(connection, opts={"compare_type": True})
         assert compare_metadata(context, Base.metadata) == []
 
 
-def test_rls_enabled_on_every_table_without_policies(engine: sa.Engine) -> None:
-    with engine.connect() as connection:
+def test_rls_enabled_on_every_table_without_policies(owner_engine: sa.Engine) -> None:
+    with owner_engine.connect() as connection:
         tables = public_tables(connection)
         assert set(tables) == ALL_TABLES
         assert [name for name, rls in tables.items() if not rls] == []
@@ -58,9 +58,9 @@ def test_rls_enabled_on_every_table_without_policies(engine: sa.Engine) -> None:
         assert policies == 0
 
 
-def test_rls_blocks_a_role_that_has_table_grants(engine: sa.Engine) -> None:
+def test_rls_blocks_a_role_that_has_table_grants(owner_engine: sa.Engine) -> None:
     """Like Supabase's anon/authenticated roles: even with grants they read and write nothing."""
-    with engine.connect() as connection:
+    with owner_engine.connect() as connection:
         connection.execute(
             sa.text("INSERT INTO buildings (name, join_code) VALUES ('B', 'rls-probe')")
         )
@@ -78,18 +78,18 @@ def test_rls_blocks_a_role_that_has_table_grants(engine: sa.Engine) -> None:
         connection.rollback()  # also drops the role: CREATE ROLE is transactional
 
 
-def test_btree_gist_installed(engine: sa.Engine) -> None:
-    with engine.connect() as connection:
+def test_btree_gist_installed(owner_engine: sa.Engine) -> None:
+    with owner_engine.connect() as connection:
         found = connection.execute(
             sa.text("SELECT 1 FROM pg_extension WHERE extname = 'btree_gist'")
         ).scalar()
         assert found == 1
 
 
-def test_downgrade_and_upgrade_again(engine: sa.Engine) -> None:
-    migrate(engine, "base", down=True)
-    with engine.connect() as connection:
+def test_downgrade_and_upgrade_again(owner_engine: sa.Engine) -> None:
+    migrate(owner_engine, "base", down=True)
+    with owner_engine.connect() as connection:
         assert set(public_tables(connection)) == {"alembic_version"}
-    migrate(engine)
-    with engine.connect() as connection:
+    migrate(owner_engine)
+    with owner_engine.connect() as connection:
         assert set(public_tables(connection)) == ALL_TABLES

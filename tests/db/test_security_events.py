@@ -336,17 +336,18 @@ def test_without_a_login_time_the_tokens_own_time_is_compared(
 
 
 def test_the_kill_switch_deletes_auth_sessions_where_it_may(
-    db: Session, engine: sa.Engine, capsys
+    db: Session, owner_engine: sa.Engine, capsys
 ) -> None:
-    with engine.begin() as connection:
+    # The owner runs it with the owner's connection (../docs/incident-procedure.md).
+    with owner_engine.begin() as connection:
         connection.execute(sa.text("CREATE SCHEMA auth"))
         connection.execute(sa.text("CREATE TABLE auth.sessions (id uuid)"))
         connection.execute(sa.text("INSERT INTO auth.sessions VALUES (gen_random_uuid())"))
     try:
-        out = run_cli(engine, capsys)
+        out = run_cli(owner_engine, capsys)
         assert "1 deleted in auth.sessions" in out
-        with engine.connect() as connection:
+        with owner_engine.connect() as connection:
             assert connection.scalar(sa.text("SELECT count(*) FROM auth.sessions")) == 0
     finally:
-        with engine.begin() as connection:
+        with owner_engine.begin() as connection:
             connection.execute(sa.text("DROP SCHEMA auth CASCADE"))

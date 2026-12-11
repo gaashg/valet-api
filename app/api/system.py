@@ -204,7 +204,9 @@ class UsageOut(BaseModel):
     # None where the database has no Supabase schemas (local development).
     storage_bytes: int | None
     storage_limit_bytes: int
-    active_users: int  # signed in over the last 30 days; all accounts without Supabase
+    # Signed in over the last 30 days, where the role may read auth.users. Otherwise every
+    # account: in production too, since app_rw may not (ops/db-roles.sql, part 2).
+    active_users: int
     active_users_limit: int
     # Emails counted in the last 24 hours (CR-21): sign-in emails, notifications and
     # invites, all through the one Gmail account.
