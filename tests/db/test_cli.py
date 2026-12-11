@@ -14,9 +14,15 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from app.cli import main
-from app.models import Building, Profile, Role, Spot
+from app.config import get_settings
+from app.models import AuditLog, Building, JoinRequest, Profile, Role, Spot
 from app.models.enums import MemberRole, MemberStatus
+from app.privacy import PRIVACY_VERSION
+from app.security.runtime import get_email_hasher
+from app.timeslots import utc_now
 from tests.db.conftest import make_member
+from tests.fake_gotrue import FakeGoTrue
+from tests.fake_mail import FakeMailer
 
 pytestmark = pytest.mark.db
 
@@ -63,6 +69,80 @@ def test_make_building_admin(run, db: Session, resident: Profile, building: Buil
     db.expire_all()
     role = db.scalars(sa.select(Role)).one()
     assert (role.role, role.status) == (MemberRole.BUILDING_ADMIN, MemberStatus.ACTIVE)
+
+
+def _asked_to_join(db: Session, building: Building, email: str) -> JoinRequest:
+    now = utc_now()
+    request = JoinRequest(
+        building_id=building.id,
+        email=email,
+        email_hash=get_email_hasher().hash(email),
+        full_name="נועה לוי",
+        phone="050-1234567",
+        privacy_version=PRIVACY_VERSION,
+        privacy_accepted_at=now,
+        adult_confirmed_at=now,
+    )
+    db.add(request)
+    db.commit()
+    return request
+
+
+def test_the_first_admin_is_approved_from_their_join_request(
+    engine: sa.Engine, db: Session, building: Building, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """No admin yet, and no account: the command approves the request, then appoints."""
+    request_id = _asked_to_join(db, building, "noa@example.org").id
+    gotrue, mailer = FakeGoTrue(), FakeMailer()
+    code = main(
+        ["make-building-admin", " NOA@example.org", str(building.id)],
+        session=lambda: Session(engine, expire_on_commit=False),
+        gotrue=lambda: gotrue.client,
+        mailer=lambda: mailer,
+    )
+    assert code == 0
+    assert "noa" not in capsys.readouterr().out.lower()
+    db.expire_all()
+    assert db.scalars(sa.select(JoinRequest)).all() == []
+    profile = db.get(Profile, request_id)
+    assert profile is not None and profile.full_name == "נועה לוי"
+    role = db.scalars(sa.select(Role)).one()
+    assert (role.role, role.status) == (MemberRole.BUILDING_ADMIN, MemberStatus.ACTIVE)
+    assert str(request_id) in gotrue.users  # the Supabase account, under the alias
+    [(to, email)] = mailer.sent
+    assert to == "noa@example.org"
+    assert "https://app.test.invalid" in email.text  # the link to choose a password
+    actions = sorted(db.scalars(sa.select(AuditLog.action)).all())
+    assert actions == ["member.approve", "member.make_admin"]
+
+
+def test_the_first_admin_needs_the_apps_https_address(
+    engine: sa.Engine,
+    db: Session,
+    building: Building,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Run with the dev .env's APP_BASE_URL, the welcome email would link to localhost."""
+    _asked_to_join(db, building, "noa@example.org")
+    gotrue, mailer = FakeGoTrue(), FakeMailer()
+    monkeypatch.setenv("APP_BASE_URL", "http://localhost:3000")
+    get_settings.cache_clear()
+    try:
+        code = main(
+            ["make-building-admin", "noa@example.org", str(building.id)],
+            session=lambda: Session(engine, expire_on_commit=False),
+            gotrue=lambda: gotrue.client,
+            mailer=lambda: mailer,
+        )
+    finally:
+        get_settings.cache_clear()
+    assert code == 1
+    assert "APP_BASE_URL" in capsys.readouterr().err
+    db.expire_all()
+    assert len(db.scalars(sa.select(JoinRequest)).all()) == 1
+    assert db.scalars(sa.select(Role)).all() == []
+    assert gotrue.users == {} and mailer.sent == []
 
 
 def test_unknown_email(run, db: Session, capsys: pytest.CaptureFixture[str]) -> None:

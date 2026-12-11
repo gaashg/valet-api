@@ -219,13 +219,14 @@ def approve(
     db: Session,
     gotrue: GoTrueClient,
     building: Building,
-    admin_id: uuid.UUID,
+    admin_id: uuid.UUID | None,
     request_id: uuid.UUID,
     now: datetime,
 ) -> Answered | None:
-    """Make the account, active, with the spots asked for. If the email got an account
-    since (an invite, or another building), that account joins instead. Returns None when
-    there is nothing to tell: that account is already in the building.
+    """Make the account, active, with the spots asked for. ``admin_id`` is None from the
+    command line (the building's first admin, ``make-building-admin``). If the email got
+    an account since (an invite, or another building), that account joins instead.
+    Returns None when there is nothing to tell: that account is already in the building.
 
     Locks that account's profile, then the request, the spots and the role
     (app/services/locking.py). Supabase is called last, before the caller commits; if the

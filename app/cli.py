@@ -39,11 +39,20 @@ from sqlalchemy.orm import Session
 from app.auth.access import ALL_SESSIONS_ENDED_KEY
 from app.auth.gotrue import AuthServiceUnavailable, GoTrueClient, get_gotrue
 from app.config import get_settings
-from app.models import Building, Spot, SystemSetting
+from app.errors import ApiError
+from app.mail.sender import Mailer, get_mailer
+from app.models import Building, JoinRequest, Spot, SystemSetting
 from app.notify import channels as channel_config
 from app.notify.webpush import generate_keys
 from app.security.runtime import get_email_hasher, get_field_cipher
-from app.services import audit, deletion, deletion_journal, rotation, security_events
+from app.services import (
+    audit,
+    deletion,
+    deletion_journal,
+    join_requests,
+    rotation,
+    security_events,
+)
 from app.services.accounts import find_profile
 from app.services.members import appoint_admin, new_join_code
 from app.storage import StorageClient, StorageUnavailable, get_storage
@@ -140,14 +149,59 @@ def rehash_emails(db: Session, check: bool, gotrue: Callable[[], GoTrueClient]) 
     )
 
 
-def make_building_admin(db: Session, email: str, building_id: uuid.UUID) -> str:
-    profile = find_profile(db, email)
-    if profile is None:
-        raise CliError("no account with this email; sign up first")
-    if db.get(Building, building_id) is None:
+def make_building_admin(
+    db: Session,
+    email: str,
+    building_id: uuid.UUID,
+    gotrue: Callable[[], GoTrueClient],
+    mailer: Callable[[], Mailer],
+) -> str:
+    """Appoint a building admin. The building's first admin has no account yet: they asked
+    to join, and there is no admin to approve them. Then this approves their join request
+    (the account is made, as an admin's approval makes it), appoints them, and sends the
+    welcome email with the link to choose a password."""
+    building = db.get(Building, building_id)
+    if building is None:
         raise CliError("no such building")
-    appoint_admin(db, building_id, profile.user_id, actor_id=None, now=utc_now())
-    return f"user {profile.user_id} is a building admin; log in with two-factor to use it"
+    profile = find_profile(db, email)
+    if profile is not None:
+        appoint_admin(db, building_id, profile.user_id, actor_id=None, now=utc_now())
+        return f"user {profile.user_id} is a building admin; log in with two-factor to use it"
+    request = db.scalar(
+        sa.select(JoinRequest).where(
+            JoinRequest.building_id == building_id,
+            JoinRequest.email_hash.in_(get_email_hasher().candidates(email)),
+        )
+    )
+    if request is None:
+        raise CliError(
+            "no account or join request with this email in this building; ask to join "
+            "first (or EMAIL_HASH_KEYS is not this database's)"
+        )
+    if not get_settings().app_base_url.startswith("https://"):
+        raise CliError(
+            "APP_BASE_URL must be the app's https address: the welcome email links there"
+        )
+    now = utc_now()
+    client = gotrue()
+    try:
+        answered = join_requests.approve(db, client, building, None, request.id, now)
+    except ApiError as error:
+        raise CliError(f"approving the join request failed: {error.code}") from None
+    if answered is None:  # the email got an account meanwhile; nothing is committed
+        raise CliError("the email has an account now; run the command again")
+    appoint_admin(db, building_id, request.id, actor_id=None, now=now)
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        client.admin_delete_user(request.id)  # made in Supabase, but not here: take it back
+        raise
+    join_requests.send_answer(db, client, mailer(), answered, now)
+    return (
+        f"user {request.id}: the join request is approved, and the user is a building admin. "
+        "The welcome email has a link to choose a password; then log in with two-factor"
+    )
 
 
 def create_storage_bucket(storage: StorageClient) -> str:
@@ -313,6 +367,7 @@ def main(
     session: Callable[[], Session] | None = None,
     storage: Callable[[], StorageClient] = get_storage,
     gotrue: Callable[[], GoTrueClient] = get_gotrue,
+    mailer: Callable[[], Mailer] = get_mailer,
 ) -> int:
     args = _parser().parse_args(argv)
     no_database: dict[str, Callable[[], str]] = {
@@ -349,7 +404,7 @@ def main(
                 case "reapply-deletions":
                     message = reapply_deletions(db, _read_source(args.source), gotrue)
                 case _:
-                    message = make_building_admin(db, args.email, args.building_id)
+                    message = make_building_admin(db, args.email, args.building_id, gotrue, mailer)
             db.commit()
         except CliError as error:
             print(f"error: {error}", file=sys.stderr)
