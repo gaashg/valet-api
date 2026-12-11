@@ -23,6 +23,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from functools import cache
 from typing import Any, Literal
+from urllib.parse import quote
 
 import httpx
 
@@ -77,6 +78,14 @@ class AuthSession:
                 if f.get("status") == "verified" and f.get("factor_type") == "totp"
             ),
         )
+
+
+def svg_data_uri(qr_code: str) -> str:
+    """Supabase Auth answers with the QR code as raw SVG; supabase-js adds the data: prefix
+    itself. An <img> needs the URI, percent-encoded: a "#" in the SVG would end it."""
+    if qr_code.startswith("data:"):
+        return qr_code
+    return "data:image/svg+xml;charset=utf-8," + quote(qr_code, safe="")
 
 
 @dataclass(frozen=True)
@@ -203,7 +212,8 @@ class GoTrueClient:
             user_token=user_token,
         )
         totp = body["totp"]
-        return TotpEnrollment(body["id"], totp["qr_code"], totp["secret"], totp["uri"])
+        qr_code = svg_data_uri(totp["qr_code"])
+        return TotpEnrollment(body["id"], qr_code, totp["secret"], totp["uri"])
 
     def verify_totp(self, user_token: str, factor_id: str, code: str) -> AuthSession:
         """Challenge and verify in one step. Returns a new session at aal2."""

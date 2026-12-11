@@ -29,6 +29,11 @@ from tests.auth_helpers import login_amr, make_token
 
 SECRET_KEY = "sb_secret_test"  # matches tests/conftest.py
 TOTP_CODE = "123456"
+# Supabase Auth answers POST /factors with raw SVG, not a data URI (supabase-js adds the prefix).
+QR_SVG = (
+    '<?xml version="1.0"?>\n<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2">'
+    '<rect width="2" height="2" style="fill:#000"/></svg>'
+)
 
 
 @dataclass
@@ -279,7 +284,7 @@ class FakeGoTrue:
         assert body["factor_type"] == "totp"
         factor = {"id": str(uuid.uuid4()), "factor_type": "totp", "status": "unverified"}
         user.factors.append(factor)
-        totp = {"qr_code": "data:image/svg+xml;utf-8,<svg/>", "secret": "ABC", "uri": "otpauth://x"}
+        totp = {"qr_code": QR_SVG, "secret": "ABC", "uri": "otpauth://x"}
         return httpx.Response(200, json={"id": factor["id"], "type": "totp", "totp": totp})
 
     def _factor_action(self, request: httpx.Request, path: str, body: dict[str, Any]):

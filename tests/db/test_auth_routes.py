@@ -14,6 +14,7 @@ Supabase Auth is the in-memory fake from tests/fake_gotrue.py.
 
 import json
 from datetime import timedelta
+from urllib.parse import unquote
 
 import pytest
 import sqlalchemy as sa
@@ -28,7 +29,7 @@ from app.services.accounts import alias_of
 from tests.auth_helpers import bearer
 from tests.db.conftest import Clock, make_profile
 from tests.db.notify_helpers import tick
-from tests.fake_gotrue import SECRET_KEY, TOTP_CODE, FakeGoTrue, FakeUser
+from tests.fake_gotrue import QR_SVG, SECRET_KEY, TOTP_CODE, FakeGoTrue, FakeUser
 
 pytestmark = pytest.mark.db
 
@@ -601,6 +602,10 @@ def test_two_factor_enroll_verify_and_next_login(
     enrolled = client.post("/api/auth/mfa/enroll", headers=headers)
     assert enrolled.status_code == 200
     factor_id = enrolled.json()["factor_id"]
+    # An <img> can show it: a data URI, with the "#" encoded so it doesn't end the URI.
+    prefix, _, svg = enrolled.json()["qr_code"].partition(",")
+    assert prefix == "data:image/svg+xml;charset=utf-8"
+    assert "#" not in svg and unquote(svg) == QR_SVG
 
     wrong = client.post(
         "/api/auth/mfa/verify", json={"factor_id": factor_id, "code": "000000"}, headers=headers
