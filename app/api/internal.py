@@ -36,6 +36,7 @@ from app.models import Profile
 from app.models.enums import NotificationChannel
 from app.notify import channels as channel_config
 from app.services import (
+    database_size,
     deletion_journal,
     ending,
     mail_budget,
@@ -176,6 +177,7 @@ TICK_JOBS: list[tuple[str, Job]] = [
     ("purged", retention.daily),
     ("deletions_noted", lambda db, now, _: deletion_journal.send_due(db, now)),  # DR-6
     ("security_checked", lambda db, now, _: security_events.check(db, now)),
+    ("database_checked", lambda db, now, _: database_size.check(db, now)),  # DR-14
     ("notifications_sent", lambda db, now, _: notifications.deliver_due(db, now)),
 ]
 

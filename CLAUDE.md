@@ -84,7 +84,8 @@ app/
                    retention: the daily deletions, departed residents and accounts
                    with no building; mail_budget: the day's email cap;
                    security_events: what is written, the tick's alerts to the system
-                   admin, and tick failures)
+                   admin, and tick failures; database_size: the largest tables, and the
+                   daily notice to the system admin from 60% of the 500 MB, DR-14)
   notify/          channel senders: Web Push through pywebpush (open issue 6), the Telegram
                    bot, get_channels(); messages.py renders a notification's text
   timeslots.py     the clock (get_now, which tests replace), 10-minute slots, interval
@@ -102,7 +103,9 @@ ops/               what the admin runs by hand: tick-schedule.sql (pg_cron, once
 vercel.json        the region (fra1, next to the database) and the daily keepalive cron
 devtools/          local-only helpers: portable PostgreSQL, the license header tool,
                    e2e_server.py (the real API for the web app's Playwright tests, with
-                   the fakes below and /__e2e routes to reseed; never deployed)
+                   the fakes below and /__e2e routes to reseed; never deployed),
+                   estimate_volume.py (a year of one building in a throwaway database,
+                   each table's size before and after the purge; design 6.6 item 6)
 tests/             unit tests; tests/db/ needs PostgreSQL (marker: db)
   auth_helpers.py  signs test access tokens: bearer(user_id, aal="aal2")
   fake_gotrue.py   an in-memory Supabase Auth, through httpx.MockTransport

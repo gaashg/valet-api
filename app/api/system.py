@@ -34,7 +34,7 @@ from app.models import (
     SystemOnlySettings,
 )
 from app.models.enums import MemberRole, MemberStatus
-from app.services import mail_budget, members, retention
+from app.services import database_size, mail_budget, members, retention
 from app.services.accounts import MAX_EMAIL_LENGTH, clean_email, find_profile
 from app.services.notifications import DEVICE_CHANNELS
 from app.services.settings import set_system_values, system_values
@@ -191,16 +191,24 @@ def remove_admin(
 # --- usage against the free tiers, and faults (design 7.2 item 8, 13, screen 22) ---------
 
 MB = 1024 * 1024
-DATABASE_LIMIT = 500 * MB  # Supabase free: 500 MB per project
 STORAGE_LIMIT = 1024 * MB  # Supabase free: 1 GB of file storage
 ACTIVE_USERS_LIMIT = 50_000  # Supabase free: monthly active users
 EMAILS_PER_DAY_LIMIT = 500  # Gmail: recipients a day
 FAULT_DAYS = 7
 
 
+class TableSizeOut(BaseModel):
+    name: str  # "bookings", or "<schema>.<table>" outside public
+    bytes: int
+
+
 class UsageOut(BaseModel):
     database_bytes: int
     database_limit_bytes: int
+    # From here the tick tells the system admins, once a day (DR-14).
+    database_alert_bytes: int
+    # The largest tables in every schema, with indexes; None when the catalog wasn't read.
+    largest_tables: list[TableSizeOut] | None
     # None where the database has no Supabase schemas (local development).
     storage_bytes: int | None
     storage_limit_bytes: int
@@ -230,7 +238,8 @@ def _optional_count(db: DbSession, sql: str, **params: object) -> int | None:
 @router.get("/usage", response_model=UsageOut, responses=SYSTEM_ERRORS)
 def usage(_: SystemAdmin, db: DbSession, now: Now) -> UsageOut:
     """Usage against the free tiers. Vercel's is in its own dashboard (design 13)."""
-    database = int(db.scalar(sa.text("SELECT pg_database_size(current_database())")) or 0)
+    database = database_size.database_bytes(db)
+    largest = database_size.largest_tables(db)
     storage = _optional_count(
         db,
         "SELECT sum((metadata->>'size')::bigint) FROM storage.objects WHERE bucket_id = :bucket",
@@ -258,7 +267,11 @@ def usage(_: SystemAdmin, db: DbSession, now: Now) -> UsageOut:
     recent = Notification.created_at > now - timedelta(days=FAULT_DAYS)
     return UsageOut(
         database_bytes=database,
-        database_limit_bytes=DATABASE_LIMIT,
+        database_limit_bytes=database_size.LIMIT,
+        database_alert_bytes=database_size.alert_bytes(),
+        largest_tables=None
+        if largest is None
+        else [TableSizeOut(name=t.name, bytes=t.bytes) for t in largest],
         storage_bytes=storage,
         storage_limit_bytes=STORAGE_LIMIT,
         active_users=active,

@@ -381,6 +381,12 @@ NOTIFICATIONS: dict[str, dict[str, str]] = {
         "title": "פעילות חריגה בשכנייה",
         "body": "{alert} הפרטים במסך מנהל המערכת.",
     },
+    # To the system admin once a day while the database is over 60% of the free 500 MB
+    # (design review DR-14).
+    "database_size": {
+        "title": "בסיס הנתונים מתמלא",
+        "body": "{used} MB מתוך {limit} MB ({percent}%). הטבלאות הגדולות במסך מנהל המערכת.",
+    },
     # To the system admin when a building changes how long it keeps data (DR-4).
     "retention_changed": {
         "title": "שינוי בזמני השמירה",
