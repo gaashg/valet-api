@@ -77,6 +77,9 @@ class FakeGoTrue:
         # fails this way.
         self.fail: dict[str, tuple[Any, ...]] = {}
         self.down = False
+        # How many seconds ago a new login seems to have happened: an older session
+        # than one logged in during the second its sessions end in.
+        self.login_age = 0
         base_url = get_settings().supabase_auth_url or ""
         self.prefix = httpx.URL(base_url).path
         self.client = GoTrueClient(
@@ -160,7 +163,7 @@ class FakeGoTrue:
         refresh = secrets.token_urlsafe(16)
         self.refresh_tokens[refresh] = user.id
         if amr is None:
-            amr = login_amr(aal, int(time.time()))
+            amr = login_amr(aal, int(time.time()) - self.login_age)
         self.sessions[refresh] = (aal, amr)
         return httpx.Response(
             200,

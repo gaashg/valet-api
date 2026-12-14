@@ -34,6 +34,12 @@ CODES: dict[str, Code] = {
     "COMMON_PASSWORD": Code((422,), "A password on the common-password list (open issue 11a)."),
     "RESET_LINK_REQUIRED": Code((403,), "Setting a password without a fresh reset session."),
     "INVALID_EMAIL": Code((422,), "An email address that can't be valid."),
+    "SAME_EMAIL": Code((422,), "Changing the email address to the one the account has."),
+    "EMAIL_TAKEN": Code((409,), "Changing the email address to one another account has."),
+    "EMAIL_CHANGE_LOCKED": Code((409,), "Changing the email address within 7 days of a change."),
+    "EMAIL_LINK_NOT_ALLOWED": Code(
+        (403,), "A building admin's email link for an admin: only the system admin makes it."
+    ),
     "MFA_REQUIRED": Code((403,), "An admin's request without two-factor (aal2), or MFA not set."),
     "MFA_INVALID_CODE": Code((400,), "A wrong two-factor code."),
     "MFA_STALE": Code((403,), "An admin route, over 2 hours after the last two-factor code."),

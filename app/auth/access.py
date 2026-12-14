@@ -151,9 +151,14 @@ def get_caller(principal: CurrentPrincipal, db: DbSession) -> Caller:
         raise unauthenticated()
     profile, all_ended, is_building_admin = row
     ended = profile.sessions_ended_at
-    if ended is not None and principal.issued_at <= int(ended.timestamp()):
-        # Issued before the person logged out of every device (web CR-9). Its session
-        # is gone, but the token itself would still check out until it expires.
+    if ended is not None and principal.logged_in_at < int(ended.timestamp()):
+        # A session that began before the person logged out of every device (web CR-9),
+        # or before the email address changed (decision 30). The token itself would still
+        # check out until it expires; and after the address changes through an admin's
+        # link there is no token to end the session in Supabase with, so a refreshed one
+        # is refused too: by its login time, which a refresh keeps. Login times are whole
+        # seconds, so a login in the end's own second is let in: the one right after the
+        # change must work, and whoever logged in just before it knows the password.
         raise unauthenticated()
     if all_ended is not None and principal.logged_in_at <= all_ended:
         # A session that began before the kill switch, even if its refresh token

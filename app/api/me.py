@@ -8,6 +8,7 @@
 # Additional terms under Section 7(b): see the NOTICE file.
 
 import uuid
+from datetime import datetime
 from typing import Annotated
 
 import sqlalchemy as sa
@@ -23,7 +24,14 @@ from app.auth.tokens import MFA_SECONDS
 from app.errors import error_responses
 from app.models import Building, Role
 from app.models.enums import MemberRole, MemberStatus, Theme
-from app.services import attempts, deletion, notifications, personal_data, security_events
+from app.services import (
+    attempts,
+    deletion,
+    email_change,
+    notifications,
+    personal_data,
+    security_events,
+)
 from app.services.members import FullName, Phone, member_spots
 from app.services.personal_data import DataExport
 from app.services.spots import building_spots, spot_numbers
@@ -68,6 +76,9 @@ class MeOut(BaseModel):
     privacy_version: int | None
     privacy_current: int
     adult_confirmed: bool
+    # Within 7 days of an email address change, when the person may change it again
+    # (decision 30); None when they may now.
+    email_change_locked_until: datetime | None
 
 
 class ThemeIn(BaseModel):
@@ -115,7 +126,7 @@ def membership_out(db: Session, role: Role, building: Building) -> MembershipOut
 
 
 @router.get("/me", response_model=MeOut, responses=error_responses(401))
-def me(caller: CurrentCaller, db: DbSession) -> MeOut:
+def me(caller: CurrentCaller, db: DbSession, now: Now) -> MeOut:
     """The caller's own profile and memberships. Allowed in every status, so the app can
     show the "waiting for approval" screen. A departed resident's membership is hidden."""
     rows = db.execute(
@@ -139,6 +150,7 @@ def me(caller: CurrentCaller, db: DbSession) -> MeOut:
         privacy_version=profile.privacy_version,
         privacy_current=privacy.PRIVACY_VERSION,
         adult_confirmed=profile.adult_confirmed_at is not None,
+        email_change_locked_until=email_change.locked_until(profile, now),
     )
 
 

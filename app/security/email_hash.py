@@ -26,7 +26,11 @@ from collections.abc import Mapping
 
 _DOMAIN_SEPARATOR = b"shcheniya:email:v1|"
 _RATE_SEPARATOR = b"shcheniya:rate:v1|"
-_CODE_SEPARATOR = b"shcheniya:join-code:v1|"
+
+
+def _code_separator(purpose: str) -> bytes:
+    """ "join" gives the join codes' separator from before purposes."""
+    return f"shcheniya:{purpose}-code:v1|".encode()
 
 
 def normalize_email(email: str) -> str:
@@ -57,13 +61,15 @@ class EmailHasher:
         message = _RATE_SEPARATOR + value.encode("utf-8")
         return hmac.new(self._keys[self.active_version], message, hashlib.sha256).digest()
 
-    def email_code(self, email: str, window: int) -> str:
+    def email_code(self, email: str, window: int, purpose: str = "join") -> str:
         """A 6-digit code for this email in this time window (open issue 13).
 
         Derived, not stored, so nothing is kept before the person proves the email. Its
-        own domain separator, so it never matches a stored hash or a rate key.
+        own domain separator, so it never matches a stored hash or a rate key; and one per
+        purpose, so a join code never changes an email address (decision 30).
         """
-        message = _CODE_SEPARATOR + f"{window}|".encode() + normalize_email(email).encode()
+        separator = _code_separator(purpose)
+        message = separator + f"{window}|".encode() + normalize_email(email).encode()
         digest = hmac.new(self._keys[self.active_version], message, hashlib.sha256).digest()
         return f"{int.from_bytes(digest[:8], 'big') % 1_000_000:06d}"
 

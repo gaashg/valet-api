@@ -35,8 +35,9 @@ app/
   cli.py           setup commands (create-building, add-spots, grant-system-admin,
                    gen-vapid-keys, telegram-set-webhook, ...), key rotation
                    (reencrypt-fields, rehash-emails), the kill switch
-                   (end-all-sessions, ../docs/incident-procedure.md), and
-                   list-deletions and reapply-deletions for a restore
+                   (end-all-sessions, ../docs/incident-procedure.md),
+                   list-deletions and reapply-deletions for a restore, and
+                   email-link (a one-time link to change a lost email address)
   strings.py       every Hebrew UI string: errors, emails, notifications, bot replies
   privacy.py       PRIVACY_VERSION: the privacy policy version every member must have
                    agreed to (open issue 29). Raise it after the web app's new text is live
@@ -71,6 +72,10 @@ app/
                    and the booking confirmation;
                    join_requests: asking to join with no account, by an email code;
                    the account is made only when an admin approves (open issue 13);
+                   email_change: a new email address, by a code from each address,
+                   or by an admin's one-time link when the old one is lost; every
+                   session ends, both addresses get a notice, then 7 days locked
+                   (decision 30);
                    attempts: login, code and auth-email limits, counted in rate_hits;
                    auth_hold: after Supabase Auth's 429, login and codes answer 429 for
                    every email until it ends;

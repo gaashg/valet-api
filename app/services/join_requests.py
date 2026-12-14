@@ -60,16 +60,17 @@ def _window(now: datetime) -> int:
     return int(now.timestamp() // CODE_WINDOW.total_seconds())
 
 
-def email_code(email: str, now: datetime) -> str:
-    return get_email_hasher().email_code(email, _window(now))
+def email_code(email: str, now: datetime, purpose: str = "join") -> str:
+    return get_email_hasher().email_code(email, _window(now), purpose)
 
 
-def code_matches(email: str, code: str, now: datetime) -> bool:
-    """A code from this window or the one before: good for 10 to 20 minutes."""
+def code_matches(email: str, code: str, now: datetime, purpose: str = "join") -> bool:
+    """A code from this window or the one before: good for 10 to 20 minutes. The email
+    change uses the same codes, with its own purposes (app/services/email_change.py)."""
     hasher = get_email_hasher()
     window = _window(now)
     return any(
-        hmac.compare_digest(code.encode(), hasher.email_code(email, w).encode())
+        hmac.compare_digest(code.encode(), hasher.email_code(email, w, purpose).encode())
         for w in (window, window - 1)
     )
 

@@ -26,7 +26,7 @@ from app.auth.gotrue import get_gotrue
 from app.models import Notification, Profile, SecurityEvent
 from app.services import auth_hold
 from app.services.accounts import alias_of
-from tests.auth_helpers import bearer
+from tests.auth_helpers import bearer, login_amr
 from tests.db.conftest import Clock, make_profile
 from tests.db.notify_helpers import tick
 from tests.fake_gotrue import QR_SVG, SECRET_KEY, TOTP_CODE, FakeGoTrue, FakeUser
@@ -526,6 +526,7 @@ def test_logout_everywhere_ends_the_other_sessions(
     client: TestClient, db: Session, gotrue: FakeGoTrue
 ) -> None:
     profile = signed_up(db, gotrue, EMAIL, confirmed=True)
+    gotrue.login_age = 60  # older than the second the sessions end in, which is let in
     here = client.post("/api/auth/login", json={"email": EMAIL, "password": PASSWORD}).json()
     there = client.post("/api/auth/login", json={"email": EMAIL, "password": PASSWORD}).json()
     other_phone = {"Authorization": f"Bearer {there['access_token']}"}
@@ -544,9 +545,10 @@ def test_logout_everywhere_ends_the_other_sessions(
     assert profile.push_subscriptions is None
     assert profile.sessions_ended_at is not None
 
-    # A token issued after it works.
+    # A session that logs in after it works.
     later = int(profile.sessions_ended_at.timestamp()) + 1
-    assert client.get("/api/me", headers=bearer(profile.user_id, iat=later)).status_code == 200
+    fresh = bearer(profile.user_id, iat=later, amr=login_amr("aal1", later))
+    assert client.get("/api/me", headers=fresh).status_code == 200
 
 
 def test_logging_out_here_leaves_the_other_sessions(

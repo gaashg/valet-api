@@ -54,6 +54,7 @@ RATE_LIMITED = "rate_limited"  # any 429 a route answered
 PASSWORD_CHANGED = "password_changed"  # noqa: S105  # an event name
 MFA_ENROLLED = "mfa_enrolled"
 SESSIONS_ENDED = "sessions_ended"  # one person's "log out everywhere"
+EMAIL_CHANGED = "email_changed"  # an account's email address changed (decision 30)
 ALL_SESSIONS_ENDED = "all_sessions_ended"  # the kill switch (app/cli.py)
 DATA_EXPORT = "data_export"  # DR-12
 TICK_FAILED = "tick_failed"
@@ -70,6 +71,7 @@ KINDS = frozenset(
         PASSWORD_CHANGED,
         MFA_ENROLLED,
         SESSIONS_ENDED,
+        EMAIL_CHANGED,
         ALL_SESSIONS_ENDED,
         DATA_EXPORT,
         TICK_FAILED,

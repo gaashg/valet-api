@@ -49,6 +49,7 @@ from app.services import (
     audit,
     deletion,
     deletion_journal,
+    email_change,
     join_requests,
     rotation,
     security_events,
@@ -261,6 +262,23 @@ def telegram_set_webhook(api_url: str) -> str:
     return f"webhook set: {url}"
 
 
+def email_link(db: Session, email: str) -> str:
+    """A one-time link to change an account's email address (decision 30), for someone
+    who lost access to it. Building admins make it for residents in the app; an admin's
+    account gets it only here. Pass it to the person yourself, after making sure it is
+    them. The caller commits."""
+    profile = find_profile(db, email)
+    if profile is None:
+        raise CliError("no account with this email")
+    db.refresh(profile, with_for_update=True)
+    url, expires_at = email_change.make_link(
+        db, profile, building_id=None, actor_id=None, now=utc_now()
+    )
+    return (
+        f"one-time link for user {profile.user_id}, until {expires_at:%Y-%m-%d %H:%M} UTC:\n{url}"
+    )
+
+
 def end_all_sessions(db: Session) -> str:
     """The kill switch, for a leak (DR-8 item 6). The caller commits.
 
@@ -344,6 +362,8 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--env-file", type=Path, default=Path(".env"))
     p = sub.add_parser("telegram-set-webhook", help="point the bot at this server")
     p.add_argument("api_url", help="the API's public address, such as https://<api-host>")
+    p = sub.add_parser("email-link", help="a link to change a lost email address")
+    p.add_argument("email", help="the account's current address")
     sub.add_parser("end-all-sessions", help="after a leak: everyone logs in again (DR-8)")
     sub.add_parser("list-deletions", help="before a restore: the deleted accounts' ids (DR-6)")
     p = sub.add_parser("reapply-deletions", help="after a restore: delete them again, quietly")
@@ -403,6 +423,8 @@ def main(
                     message = reencrypt_fields(db, args.check)
                 case "rehash-emails":
                     message = rehash_emails(db, args.check, gotrue)
+                case "email-link":
+                    message = email_link(db, args.email)
                 case "end-all-sessions":
                     message = end_all_sessions(db)
                 case "list-deletions":

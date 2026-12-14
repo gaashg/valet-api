@@ -72,6 +72,10 @@ JOIN_USER = Limit("join:user", 10, timedelta(hours=1))
 JOIN_ADDRESS = Limit("join:address", 20, timedelta(hours=1))
 JOIN_CODE_EMAIL = Limit("join-code:email", 5, timedelta(hours=1))
 JOIN_CODE_ADDRESS = Limit("join-code:address", 30, timedelta(hours=1))
+# Changing the email address (decision 30): wrong codes per account, and wrong admin links
+# per address. Two 6-digit codes, 5 tries an hour: no better than a join code.
+EMAIL_CODE_USER = Limit("email-code:user", 5, timedelta(hours=1))
+EMAIL_LINK_ADDRESS = Limit("email-link:address", 20, timedelta(hours=1))
 # Searches per user (DR-1). The home screen asks /search/count every 60 s instead, with
 # its own limit: two open tabs fit in it. Each hit is a security event and an alert.
 SEARCH_USER = Limit("search:user", 120, timedelta(hours=1))

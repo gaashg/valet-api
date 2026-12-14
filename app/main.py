@@ -20,6 +20,7 @@ from app.api import (
     auth,
     availability,
     bookings,
+    email_change,
     guests,
     health,
     internal,
@@ -60,6 +61,7 @@ def create_app() -> FastAPI:
     api.include_router(about.router)
     api.include_router(auth.router)
     api.include_router(me.router)
+    api.include_router(email_change.router)
     api.include_router(join.router)
     api.include_router(join_requests.router)
     api.include_router(admin.router)

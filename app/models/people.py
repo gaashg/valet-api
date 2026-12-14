@@ -54,6 +54,12 @@ class Profile(Base):
     # SHA-256 of the one-time token in the bot's start link, and when it expires.
     telegram_link_hash: Mapped[bytes | None] = mapped_column(sa.LargeBinary)
     telegram_link_expires_at: Mapped[datetime | None]
+    # When the email address last changed: the person may change it again 7 days later
+    # (decision 30). And SHA-256 of the one-time link a building admin makes for someone
+    # who lost the address, with when it expires.
+    email_changed_at: Mapped[datetime | None]
+    email_link_hash: Mapped[bytes | None] = mapped_column(sa.LargeBinary, unique=True, index=True)
+    email_link_expires_at: Mapped[datetime | None]
     # Until when a verified reset link lets this person set a new password, once
     # (POST /api/auth/password). A session alone can't change it (ASVS 6.2.3).
     password_reset_until: Mapped[datetime | None]
