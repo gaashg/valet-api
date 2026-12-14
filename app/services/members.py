@@ -30,6 +30,7 @@ from app.errors import ApiError
 from app.models import AuditLog, Building, Invite, Profile, Role, Spot
 from app.models.enums import InviteKind, MemberRole, MemberStatus
 from app.services import audit, departure, notifications, parking_requests
+from app.services.settings import effective_settings
 from app.services.spots import (
     assign,
     building_spots,
@@ -298,6 +299,8 @@ def create_invite(
     """A one-time link, valid for a week. Returns the invite and the token (shown once)."""
     spots = building_spots(db, building.id)
     chosen = pick_spots(spots, spot_numbers)
+    if len(chosen) > effective_settings(db, building).max_spots_per_invite:
+        raise ApiError(400, "INVITE_TOO_MANY_SPOTS")
     if kind == InviteKind.REPLACE:
         if not chosen:
             raise ApiError(400, "REPLACE_NEEDS_SPOT")

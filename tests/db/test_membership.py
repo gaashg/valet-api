@@ -579,6 +579,22 @@ def test_invite_input_errors(
     assert (response.status_code, code(response)) == (422, "INVALID_EMAIL")
 
 
+def test_an_invite_gives_no_more_spots_than_the_building_allows(
+    client: TestClient, db: Session, building: Building, as_admin: dict[str, str], spots: list[Spot]
+) -> None:
+    building.settings = {"max_spots_per_invite": 2}
+    db.commit()
+    for kind in ("add", "replace"):
+        response = invite(client, as_admin, kind, ["7", "12", "15"])
+        assert (response.status_code, code(response)) == (400, "INVITE_TOO_MANY_SPOTS")
+    # The same spot twice is one spot.
+    assert invite(client, as_admin, "add", ["7", "12", "12"]).status_code == 201
+    assert db.scalar(sa.select(sa.func.count()).select_from(Invite)) == 1
+    # Never more than 10, whatever the building says.
+    numbers = [str(n) for n in range(11)]
+    assert invite(client, as_admin, "add", numbers).status_code == 422
+
+
 def test_only_an_admin_invites(
     client: TestClient, db: Session, resident: Profile, building: Building
 ) -> None:

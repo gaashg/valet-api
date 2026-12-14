@@ -36,6 +36,9 @@ class BuildingSettings(BaseModel):
     # 3 days, the owner's choice in design review DR-1 (open issue 20); 14 before.
     max_days_ahead: int = Field(default=3, ge=1, le=90)
     max_future_bookings: int = Field(default=4, ge=1, le=50)
+    # How many spots one invite may give (the owner, 2026-12-14). Never more than 10, the
+    # most spots any request may name (MAX_SPOTS_PER_REQUEST in app/services/members.py).
+    max_spots_per_invite: int = Field(default=5, ge=1, le=10)
     # In steps of 5 minutes, so the 5-minute tick can keep them (design review DR-18).
     reminder_minutes_before_end: int = Field(default=15, ge=0, le=120, multiple_of=5)
     overstay_grace_minutes: int = Field(default=10, ge=0, le=120, multiple_of=5)

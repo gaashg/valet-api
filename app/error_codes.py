@@ -62,6 +62,9 @@ CODES: dict[str, Code] = {
         (409,), "A status change the member's current status doesn't allow."
     ),
     "REPLACE_NEEDS_SPOT": Code((400,), "Inviting a replacing resident without a spot."),
+    "INVITE_TOO_MANY_SPOTS": Code(
+        (400,), "An invite with more spots than the building's max_spots_per_invite."
+    ),
     "SPOT_HELD_BY_ADMIN": Code((409,), "A building admin replacing another admin's spot (CR-2)."),
     "LAST_ADMIN": Code((409,), "Replacing or removing the building's last admin."),
     "BUILDING_NOT_FOUND": Code((404,), "No such building (system admin)."),

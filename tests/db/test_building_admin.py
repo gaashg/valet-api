@@ -251,6 +251,7 @@ def test_settings_change_and_bounds(
     response = client.get("/api/admin/settings", headers=as_admin)
     assert response.status_code == 200
     assert response.json()["values"]["max_days_ahead"] == 3
+    assert response.json()["values"]["max_spots_per_invite"] == 5
     assert response.json()["locked"] == []
 
     response = client.patch("/api/admin/settings", json={"max_days_ahead": 30}, headers=as_admin)
@@ -262,6 +263,9 @@ def test_settings_change_and_bounds(
     for bad in (
         {"max_days_ahead": 0},
         {"max_booking_minutes": 95},  # not in 10-minute steps
+        # An invite gives 1 to 10 spots (the owner, 2026-12-14).
+        {"max_spots_per_invite": 0},
+        {"max_spots_per_invite": 11},
         {"request_hours_start": "23:00", "request_hours_end": "07:00"},
         {"request_hours_start": "7am"},
         {"max_days_ahead": None},
