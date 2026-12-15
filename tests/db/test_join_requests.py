@@ -309,6 +309,7 @@ def test_the_admin_sees_the_request_as_a_pending_member(
         "status": "pending",
         "spots": ["12"],
         "status_changed_at": members[0]["status_changed_at"],
+        "blocked": False,
     }
     dashboard = client.get("/api/admin/dashboard", headers=as_admin).json()
     assert dashboard["pending_members"] == 1

@@ -478,7 +478,9 @@ def deliver(db: Session, row: Notification, now: datetime, *, every_channel: boo
     record: dict[str, Any] = dict(row.delivery or {})
     record.pop("error", None)  # an earlier try that raised
     profile = db.get(Profile, row.recipient_id)
-    if profile is None:
+    if profile is None or profile.blocked_at is not None:
+        # Gone, or blocked by "not me" (decision 31): the email is perhaps no longer
+        # theirs. The center keeps it for when the account opens again.
         row.delivery = {**record, "state": "done"}
         return
     try:

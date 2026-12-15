@@ -19,8 +19,9 @@ tokens or messages.
   429s, from the error a route raised.
 - A 403 or a 429 is at most one row per person (or per route, with no person) and route
   in 10 minutes, so a client in a loop can't fill the table.
-- A password change, a two-factor setup, "log out everywhere", a data export, the kill
-  switch and a failed tick job are written where they happen.
+- A password change, a two-factor setup, "log out everywhere", an email change, an
+  account blocked by "not me", a data export, the kill switch and a failed tick job are
+  written where they happen. A blocked account also alerts the system admin at once.
 
 The in-memory limit on every route (``app/middleware.py``) isn't written: it is there to
 keep floods away from the database.
@@ -55,6 +56,7 @@ PASSWORD_CHANGED = "password_changed"  # noqa: S105  # an event name
 MFA_ENROLLED = "mfa_enrolled"
 SESSIONS_ENDED = "sessions_ended"  # one person's "log out everywhere"
 EMAIL_CHANGED = "email_changed"  # an account's email address changed (decision 30)
+ACCOUNT_BLOCKED = "account_blocked"  # the old address's "not me" link (decision 31)
 ALL_SESSIONS_ENDED = "all_sessions_ended"  # the kill switch (app/cli.py)
 DATA_EXPORT = "data_export"  # DR-12
 TICK_FAILED = "tick_failed"
@@ -72,6 +74,7 @@ KINDS = frozenset(
         MFA_ENROLLED,
         SESSIONS_ENDED,
         EMAIL_CHANGED,
+        ACCOUNT_BLOCKED,
         ALL_SESSIONS_ENDED,
         DATA_EXPORT,
         TICK_FAILED,

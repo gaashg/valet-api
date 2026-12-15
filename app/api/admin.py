@@ -52,6 +52,11 @@ class MemberOut(BaseModel):
     status: MemberStatus
     spots: list[str]
     status_changed_at: datetime
+    blocked: bool = Field(
+        default=False,
+        description='The old address blocked the account with "not me" after an email '
+        "change; a one-time email link opens it (decision 31).",
+    )
 
 
 @router.get("/members", response_model=list[MemberOut], responses=ADMIN_ERRORS)
@@ -76,6 +81,7 @@ def list_members(admin: BuildingAdmin, db: DbSession) -> list[MemberOut]:
             status=role.status,
             spots=spot_numbers(member_spots(spots, role)),
             status_changed_at=role.status_changed_at,
+            blocked=profiles[role.user_id].blocked_at is not None,
         )
         for role in roles
     ]

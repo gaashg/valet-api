@@ -37,6 +37,9 @@ CODES: dict[str, Code] = {
     "SAME_EMAIL": Code((422,), "Changing the email address to the one the account has."),
     "EMAIL_TAKEN": Code((409,), "Changing the email address to one another account has."),
     "EMAIL_CHANGE_LOCKED": Code((409,), "Changing the email address within 7 days of a change."),
+    "ACCOUNT_BLOCKED": Code(
+        (403,), 'Login to an account its old address blocked with "not me" (decision 31).'
+    ),
     "EMAIL_LINK_NOT_ALLOWED": Code(
         (403,), "A building admin's email link for an admin: only the system admin makes it."
     ),

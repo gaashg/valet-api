@@ -75,7 +75,10 @@ app/
                    email_change: a new email address, by a code from each address,
                    or by an admin's one-time link when the old one is lost; every
                    session ends, both addresses get a notice, then 7 days locked
-                   (decision 30);
+                   (decision 30); the old address's notice has a "not me" link for 7
+                   days, which blocks the account (login 403 ACCOUNT_BLOCKED, every
+                   route 401, no notifications) until an admin's link opens it
+                   (decision 31);
                    attempts: login, code and auth-email limits, counted in rate_hits;
                    auth_hold: after Supabase Auth's 429, login and codes answer 429 for
                    every email until it ends;

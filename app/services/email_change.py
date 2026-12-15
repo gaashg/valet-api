@@ -20,6 +20,13 @@ Two ways in:
 Either way, the new address is proven by its code before anything says it has an
 account; then every session ends, both addresses get an email, and the audit log notes
 the change without the addresses. Supabase sees only the new alias.
+
+The old address's email has a "not me" link, good for 7 days (decision 31). It blocks
+the account: every session ends, push and Telegram are disconnected, nothing more is
+sent to it, and no one can log in. The building admins and the system admin are told.
+The committee meets the resident, and a building admin's one-time link opens the
+account again, with a new address or the same one. So whoever holds the old address
+can at most block the account, never take it.
 """
 
 import hashlib
@@ -41,7 +48,14 @@ from app.mail.templates import render
 from app.models import Profile, Role
 from app.models.enums import MemberRole, MemberStatus
 from app.security.runtime import get_email_hasher
-from app.services import attempts, audit, join_requests, mail_budget, security_events
+from app.services import (
+    attempts,
+    audit,
+    join_requests,
+    mail_budget,
+    notifications,
+    security_events,
+)
 from app.services.accounts import alias_of, clean_email, find_profile
 from app.timeslots import utc_now
 
@@ -49,6 +63,7 @@ log = logging.getLogger(__name__)
 
 LOCK = timedelta(days=7)  # no change of one's own for a week after a change
 LINK_LIFETIME = timedelta(hours=24)
+NOT_ME_LIFETIME = timedelta(days=7)  # from the change
 OLD = "email-change-old"  # the codes' purposes: never a join code, nor each other
 NEW = "email-change-new"
 
@@ -197,6 +212,70 @@ def _unexpired(profile: Profile, now: datetime) -> bool:
     return profile.email_link_expires_at is not None and profile.email_link_expires_at > now
 
 
+# --- "not me" (decision 31) ------------------------------------------------------------
+
+
+def not_me_url(token: str) -> str:
+    """The old address's link. The token is in the fragment, like the admin's link."""
+    return get_settings().app_base_url.rstrip("/") + "/not-me#" + token
+
+
+def block(db: Session, token: str, address: str, now: datetime) -> Profile:
+    """Block the account whose old address got this "not me" link. Commits.
+
+    400 INVALID_LINK if the link was used, a later change replaced it, or the change was
+    over 7 days ago. Wrong links count per address, with the admin's links. Every
+    session ends, push and Telegram are disconnected, a one-time link not yet used is
+    cancelled (the committee makes a new one after meeting the resident), and the
+    building admins and the system admin are told. The route sends the notifications.
+    """
+    with attempts.counted(db, [(attempts.EMAIL_LINK_ADDRESS, address)], now, "INVALID_LINK"):
+        query = sa.select(Profile).where(Profile.not_me_hash == _hash(token)).with_for_update()
+        profile = db.scalar(query)
+        changed_at = profile.email_changed_at if profile is not None else None
+        if profile is None or changed_at is None or changed_at + NOT_ME_LIFETIME <= now:
+            raise ApiError(400, "INVALID_LINK")
+    profile.not_me_hash = None
+    profile.blocked_at = now
+    # The real clock, not Now: it is compared with the tokens' times (app/auth/access).
+    profile.sessions_ended_at = utc_now()
+    profile.push_subscriptions = None
+    profile.telegram_chat_id = None
+    profile.telegram_link_hash = None
+    profile.telegram_link_expires_at = None
+    profile.email_link_hash = None
+    profile.email_link_expires_at = None
+    audit.record(db, action="profile.block", entity="profile", entity_id=profile.user_id)
+    security_events.record(db, security_events.ACCOUNT_BLOCKED, now, user_id=profile.user_id)
+    _tell_admins(db, profile, now)
+    notifications.notify_system_admins(
+        db, "security_alert", {"alert": "account_blocked", "n": 1}, now, key="account_blocked"
+    )
+    db.commit()
+    return profile
+
+
+def _tell_admins(db: Session, profile: Profile, now: datetime) -> None:
+    """Each building the person is in, or asked to join: its other admins. The name is
+    only in the notification center (NOTIFICATIONS_IN_APP)."""
+    buildings = sa.select(Role.building_id).where(
+        Role.user_id == profile.user_id, Role.status != MemberStatus.LEFT
+    )
+    admins = db.execute(
+        sa.select(Role.user_id, Role.building_id).where(
+            Role.building_id.in_(buildings),
+            Role.role == MemberRole.BUILDING_ADMIN,
+            Role.status == MemberStatus.ACTIVE,
+            Role.user_id != profile.user_id,
+        )
+    ).all()
+    content = {"name": profile.full_name or ""}
+    for admin_id, building_id in admins:
+        notifications.notify(
+            db, admin_id, "member_blocked", content, building_id=building_id, now=now
+        )
+
+
 # --- the change ------------------------------------------------------------------------
 
 
@@ -204,6 +283,7 @@ def _unexpired(profile: Profile, now: datetime) -> bool:
 class Changed:
     old: str
     new: str
+    not_me: str | None  # the old address's "not me" link, if it gets one
 
 
 def apply(
@@ -219,6 +299,10 @@ def apply(
     building admin's link, which must still be the account's; without, the person's own
     change, which the 7 days must allow.
 
+    The link also opens a blocked account (decision 31), and there the address may stay
+    the same. Such a change gives the old address no "not me" link: the committee met
+    the resident after the last one.
+
     409 EMAIL_TAKEN if another account has the address, 422 SAME_EMAIL if this one
     does. Supabase gets the new alias
     before the commit, and the old one back if the commit fails.
@@ -229,16 +313,24 @@ def apply(
     elif profile.email_link_hash != _hash(token) or not _unexpired(profile, now):
         raise ApiError(400, "INVALID_LINK")  # used or replaced meanwhile
     via = "self" if token is None else "admin_link"
+    unblock = token is not None and profile.blocked_at is not None
     holder = find_profile(db, email)
-    if holder is not None:
-        if holder.user_id == profile.user_id:
-            raise ApiError(422, "SAME_EMAIL")
+    same = holder is not None and holder.user_id == profile.user_id
+    if holder is not None and not same:
         raise ApiError(409, "EMAIL_TAKEN")
+    if same and not unblock:
+        raise ApiError(422, "SAME_EMAIL")
     old_email = profile.email
     old_alias = alias_of(profile)
-    profile.email = email
-    profile.email_hash = get_email_hasher().hash(email)
-    profile.email_changed_at = now
+    not_me = None
+    if not same:
+        profile.email = email
+        profile.email_hash = get_email_hasher().hash(email)
+        profile.email_changed_at = now
+        if not unblock:
+            not_me = secrets.token_urlsafe(32)
+    profile.not_me_hash = None if not_me is None else _hash(not_me)
+    profile.blocked_at = None
     profile.email_link_hash = None
     profile.email_link_expires_at = None
     # The real clock, not Now: it is compared with the tokens' times (app/auth/access).
@@ -249,18 +341,31 @@ def apply(
     except IntegrityError:  # the address was taken meanwhile
         db.rollback()
         raise ApiError(409, "EMAIL_TAKEN") from None
-    audit.record(
-        db,
-        action="profile.email_change",
-        entity="profile",
-        entity_id=profile.user_id,
-        actor_id=profile.user_id,
-        change={"via": via},
-    )
-    security_events.record(
-        db, security_events.EMAIL_CHANGED, now, user_id=profile.user_id, detail={"via": via}
-    )
+    if unblock:
+        audit.record(
+            db,
+            action="profile.unblock",
+            entity="profile",
+            entity_id=profile.user_id,
+            actor_id=profile.user_id,
+            change={"via": via},
+        )
+    if not same:
+        audit.record(
+            db,
+            action="profile.email_change",
+            entity="profile",
+            entity_id=profile.user_id,
+            actor_id=profile.user_id,
+            change={"via": via},
+        )
+        security_events.record(
+            db, security_events.EMAIL_CHANGED, now, user_id=profile.user_id, detail={"via": via}
+        )
     new_alias = alias_of(profile)
+    if same:  # Supabase keeps the alias it has
+        db.commit()
+        return Changed(old=old_email, new=email, not_me=None)
     try:
         gotrue.admin_set_email(profile.user_id, new_alias)
     except (AuthServiceError, AuthServiceUnavailable) as error:
@@ -276,16 +381,21 @@ def apply(
         except Exception as error:  # the person can't log in until it is fixed by hand
             log.error("email change: could not put the old alias back (%s)", type(error).__name__)
         raise
-    return Changed(old=old_email, new=email)
+    return Changed(old=old_email, new=email, not_me=not_me and not_me_url(not_me))
 
 
 def tell_both(db: Session, mailer: Mailer, changed: Changed, now: datetime) -> None:
-    """After the commit: a notice to each address. Never fails the change."""
+    """After the commit: a notice to each address, the old one with its "not me" link.
+    Nothing when the link only opened a blocked account. Never fails the change."""
+    if changed.old == changed.new:
+        return
     login = get_settings().app_base_url.rstrip("/") + "/login"
-    notices = [
-        (changed.old, render("email_changed_old")),
-        (changed.new, render("email_changed_new", link=login)),
-    ]
+    old = (
+        render("email_changed_old_not_me", link=changed.not_me)
+        if changed.not_me
+        else render("email_changed_old")
+    )
+    notices = [(changed.old, old), (changed.new, render("email_changed_new", link=login))]
     for address, message in notices:
         if not mail_budget.spend(db, mail_budget.AUTH, now):
             log.error("email change notice: the day's email budget is used up")

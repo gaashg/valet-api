@@ -110,6 +110,7 @@ KINDS: dict[str, Kind] = {
     "database_size": Kind(url="/system"),  # DR-14
     # Design review DR-12.
     "member_renamed": Kind(url="/admin/members"),
+    "member_blocked": Kind(url="/admin/members", urgent=True),  # decision 31
     "data_exported": Kind(url="/settings", urgent=True, email_fallback="data_exported"),
 }
 

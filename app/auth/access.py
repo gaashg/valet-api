@@ -150,6 +150,8 @@ def get_caller(principal: CurrentPrincipal, db: DbSession) -> Caller:
     if row is None:  # the account was deleted, or signup never finished
         raise unauthenticated()
     profile, all_ended, is_building_admin = row
+    if profile.blocked_at is not None:  # "not me" (decision 31); login refuses it first
+        raise unauthenticated()
     ended = profile.sessions_ended_at
     if ended is not None and principal.logged_in_at < int(ended.timestamp()):
         # A session that began before the person logged out of every device (web CR-9),

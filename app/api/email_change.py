@@ -30,7 +30,7 @@ from app.errors import ApiError, error_responses
 from app.mail.sender import Mailer, get_mailer
 from app.models import Profile, Role
 from app.models.enums import MemberStatus
-from app.services import attempts, email_change
+from app.services import attempts, email_change, notifications
 from app.services.accounts import MAX_EMAIL_LENGTH
 from app.timeslots import Now
 
@@ -203,6 +203,22 @@ def change_by_link(
     )
     changed = email_change.apply(db, gotrue, profile, email, token=body.token, now=now)
     email_change.tell_both(db, mailer, changed, now)
+    return Response(status_code=204)
+
+
+# --- "not me", from the old address's notice (decision 31) -----------------------------
+
+
+@router.post(
+    "/email-change/not-me", status_code=204, response_class=Response, responses=LINK_ERRORS
+)
+def not_me(body: LinkIn, request: Request, db: DbSession, now: Now) -> Response:
+    """Block the account: the change wasn't its holder's. Its sessions end, no one can log
+    in, and nothing more is sent to it until a building admin's one-time link opens it.
+    The building admins and the system admin are told. 400 INVALID_LINK if the link was
+    used, a later change replaced it, or the change was over 7 days ago."""
+    email_change.block(db, body.token, address_key(request), now)
+    notifications.send_pending(db, now)
     return Response(status_code=204)
 
 

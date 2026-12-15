@@ -347,6 +347,7 @@ def login(
         except AuthServiceUnavailable:
             raise _unavailable() from None
     db.commit()  # gives this login's hits back
+    _refuse_blocked(db, gotrue, session)
     answer = SessionOut.of(session)
     if answer.aal == "aal1" and answer.mfa_factor_id:
         # Still needs the code: the tokens stay in the answer, which the login page keeps
@@ -404,7 +405,7 @@ def _logged_out(clear: bool, error: ApiError | None = None) -> Response:
     return answer
 
 
-@router.post("/verify", response_model=SessionOut, responses=error_responses(400, 429, 503))
+@router.post("/verify", response_model=SessionOut, responses=error_responses(400, 403, 429, 503))
 def verify(
     body: VerifyLinkIn | VerifyCodeIn,
     request: Request,
@@ -434,10 +435,22 @@ def verify(
                 body.code,
                 on_busy=lambda error: auth_hold.hold(db, now, error.retry_after),
             )
+    _refuse_blocked(db, gotrue, session)
     if body.type == "recovery" and (profile := db.get(Profile, session.user_id)) is not None:
         profile.password_reset_until = now + RESET_WINDOW
     db.commit()
     return _answer(session, request, response)
+
+
+def _refuse_blocked(db: DbSession, gotrue: GoTrueClient, session: AuthSession) -> None:
+    """403 ACCOUNT_BLOCKED, and the new session ends, for an account its old address
+    blocked with "not me" (decision 31). Only after a right password or code, so it
+    tells nothing about whether an address has an account."""
+    profile = db.get(Profile, session.user_id)
+    if profile is not None and profile.blocked_at is not None:
+        db.rollback()
+        _quietly("logout", gotrue.logout, session.access_token, "local")
+        raise ApiError(403, "ACCOUNT_BLOCKED")
 
 
 def _refuse_while_held(db: DbSession, now: datetime) -> None:

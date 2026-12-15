@@ -9,6 +9,7 @@
 
 """Changing an account's email address (decision 30): from the settings with a code to
 each address, or with a building admin's one-time link and a code to the new address.
+And the old address's "not me" link, which blocks the account (decision 31).
 
 Supabase Auth is the in-memory fake from tests/fake_gotrue.py.
 """
@@ -27,9 +28,9 @@ from sqlalchemy.orm import Session
 from app.auth.gotrue import get_gotrue
 from app.cli import main
 from app.mail.sender import get_mailer
-from app.models import AuditLog, Building, Profile, SecurityEvent
+from app.models import AuditLog, Building, Notification, Profile, SecurityEvent
 from app.models.enums import MemberRole, MemberStatus
-from app.services import email_change, join_requests
+from app.services import email_change, join_requests, notifications
 from app.services.accounts import alias_of, find_profile
 from tests.auth_helpers import bearer, login_amr
 from tests.db.conftest import Clock, make_member, make_profile
@@ -153,6 +154,7 @@ def test_a_change_with_both_codes(
     notices = mailer.sent[2:]
     assert [to for to, _ in notices] == [OLD, NEW_CLEAN]
     assert NEW_CLEAN not in notices[0][1].text and NEW_CLEAN not in notices[0][1].html
+    assert "/not-me#" in notices[0][1].text and "/not-me#" not in notices[1][1].text
     # The audit log and the security events note it, without the addresses.
     entry = db.scalars(sa.select(AuditLog).where(AuditLog.action == "profile.email_change")).one()
     assert entry.change == {"via": "self"}
@@ -314,6 +316,7 @@ def test_a_change_with_the_admins_link(
     assert profile is not None and profile.email == NEW_CLEAN
     assert profile.email_link_hash is None
     assert [to for to, _ in mailer.sent[1:]] == [OLD, NEW_CLEAN]
+    assert "/not-me#" in mailer.sent[1][1].text  # someone may have fooled the committee
     # No token to end the old session in Supabase with: a refreshed one is refused anyway.
     refreshed = client.post("/api/auth/refresh", json={"refresh_token": session["refresh_token"]})
     if refreshed.status_code == 200:
@@ -395,3 +398,172 @@ def test_the_system_admins_link_for_an_admin(
     assert "/email-change#" in capsys.readouterr().out
     db.expire_all()
     assert db.get(Profile, admin.user_id).email_link_hash is not None  # type: ignore[union-attr]
+
+
+# --- "not me" (decision 31) ------------------------------------------------------------
+
+THIRD = "dana.third@example.org"
+
+
+def changed_by_codes(client: TestClient, mailer: FakeMailer, dana: Profile) -> str:
+    """Dana's own change to NEW. Returns the token of the old address's "not me" link."""
+    headers = bearer(dana.user_id)
+    assert ask_codes(client, headers).status_code == 202
+    old_code, new_code = code_sent_to(mailer, OLD), code_sent_to(mailer, NEW_CLEAN)
+    assert change(client, headers, old_code, new_code).status_code == 204
+    return not_me_token(mailer, OLD)
+
+
+def not_me_token(mailer: FakeMailer, address: str) -> str:
+    text = [email.text for to, email in mailer.sent if to == address][-1]
+    match = re.search(r"/not-me#([\w-]+)", text)
+    assert match is not None
+    return match.group(1)
+
+
+def not_me(client: TestClient, token: str) -> httpx.Response:
+    return client.post("/api/email-change/not-me", json={"token": token})
+
+
+def blocked(client: TestClient, admin: Profile) -> dict[str, bool]:
+    members = client.get("/api/admin/members", headers=bearer(admin.user_id, aal="aal2"))
+    return {m["full_name"]: m["blocked"] for m in members.json()}
+
+
+def test_not_me_blocks_the_account(
+    client: TestClient,
+    db: Session,
+    gotrue: FakeGoTrue,
+    mailer: FakeMailer,
+    clock: Clock,
+    admin: Profile,
+    dana: Profile,
+) -> None:
+    system = signed_up(db, gotrue, "system@example.org")
+    system.is_system_admin = True
+    db.commit()
+    token = changed_by_codes(client, mailer, dana)
+    profile = db.get(Profile, dana.user_id)
+    assert profile is not None
+    profile.telegram_chat_id = "12345"
+    profile.push_subscriptions = [{"endpoint": "https://push.example.org/1"}]
+    db.commit()
+
+    assert not_me(client, token).status_code == 204
+
+    db.expire_all()
+    profile = db.get(Profile, dana.user_id)
+    assert profile is not None
+    assert profile.blocked_at == clock.now and profile.not_me_hash is None
+    assert profile.telegram_chat_id is None and profile.push_subscriptions is None
+    assert profile.email == NEW_CLEAN  # the address stays; the committee changes it
+    # No one logs in: the right password is told it's blocked, a wrong one isn't.
+    response = login(client, NEW)
+    assert response.status_code == 403
+    assert code(response) == "ACCOUNT_BLOCKED"
+    assert login(client, OLD).status_code == 401
+    wrong = client.post("/api/auth/login", json={"email": NEW, "password": "not the password"})
+    assert wrong.status_code == 401
+    client.post("/api/auth/magic-link", json={"email": NEW})
+    sent = gotrue.last_email()
+    by_link = client.post(
+        "/api/auth/verify", json={"type": "magiclink", "token_hash": sent.token_hash}
+    )
+    assert by_link.status_code == 403
+    assert code(by_link) == "ACCOUNT_BLOCKED"
+    # A session from right now is refused too.
+    assert client.get("/api/me", headers=bearer(dana.user_id)).status_code == 401
+    # The link is used up.
+    again = not_me(client, token)
+    assert again.status_code == 400
+    assert code(again) == "INVALID_LINK"
+    # The audit log, the security events, the building's admins and the system admin.
+    entry = db.scalars(sa.select(AuditLog).where(AuditLog.action == "profile.block")).one()
+    assert entry.entity_id == str(dana.user_id) and entry.actor_id is None
+    kinds = db.scalars(sa.select(SecurityEvent.kind).where(SecurityEvent.user_id == dana.user_id))
+    assert "account_blocked" in list(kinds)
+    told = {
+        (row.recipient_id, row.kind): row.content for row in db.scalars(sa.select(Notification))
+    }
+    assert told[(admin.user_id, "member_blocked")] == {"name": dana.full_name}
+    assert told[(system.user_id, "security_alert")] == {"alert": "account_blocked", "n": 1}
+    assert blocked(client, admin)[dana.full_name] is True
+
+
+def test_nothing_is_sent_to_a_blocked_account(
+    client: TestClient, db: Session, mailer: FakeMailer, clock: Clock, dana: Profile
+) -> None:
+    """Not even by email: the address may not be the resident's."""
+    assert not_me(client, changed_by_codes(client, mailer, dana)).status_code == 204
+    sent = len(mailer.sent)
+    db.expire_all()
+    notifications.notify(db, dana.user_id, "data_exported", {}, building_id=None, now=clock.now)
+    db.commit()
+    notifications.send_pending(db, clock.now)
+    row = db.scalars(sa.select(Notification).where(Notification.kind == "data_exported")).one()
+    assert row.delivery == {"state": "done"}
+    assert len(mailer.sent) == sent
+
+
+def test_the_admins_link_opens_a_blocked_account(
+    client: TestClient,
+    db: Session,
+    gotrue: FakeGoTrue,
+    mailer: FakeMailer,
+    admin: Profile,
+    dana: Profile,
+) -> None:
+    """The committee met Dana, and the address was really hers: it stays."""
+    assert not_me(client, changed_by_codes(client, mailer, dana)).status_code == 204
+    token = token_of(make_link(client, admin, dana))
+    assert (
+        client.post("/api/email-change/code", json={"token": token, "email": NEW}).status_code
+        == 202
+    )
+    sent = len(mailer.sent)
+    body = {"token": token, "email": NEW, "code": code_sent_to(mailer, NEW_CLEAN)}
+    assert client.post("/api/email-change", json=body).status_code == 204
+
+    db.expire_all()
+    profile = db.get(Profile, dana.user_id)
+    assert profile is not None and profile.blocked_at is None and profile.email == NEW_CLEAN
+    assert len(mailer.sent) == sent  # nothing changed to tell about
+    assert login(client, NEW).status_code == 200
+    assert blocked(client, admin)[dana.full_name] is False
+    entry = db.scalars(sa.select(AuditLog).where(AuditLog.action == "profile.unblock")).one()
+    assert entry.change == {"via": "admin_link"}
+
+
+def test_the_admins_link_with_a_new_address_gives_no_not_me(
+    client: TestClient, db: Session, mailer: FakeMailer, admin: Profile, dana: Profile
+) -> None:
+    """Whoever changed the address to NEW can't block the account again: the committee
+    met the resident."""
+    assert not_me(client, changed_by_codes(client, mailer, dana)).status_code == 204
+    token = token_of(make_link(client, admin, dana))
+    client.post("/api/email-change/code", json={"token": token, "email": THIRD})
+    body = {"token": token, "email": THIRD, "code": code_sent_to(mailer, THIRD)}
+    assert client.post("/api/email-change", json=body).status_code == 204
+
+    db.expire_all()
+    profile = db.get(Profile, dana.user_id)
+    assert profile is not None and profile.blocked_at is None and profile.not_me_hash is None
+    notice = [email.text for to, email in mailer.sent if to == NEW_CLEAN][-1]
+    assert "/not-me#" not in notice
+    assert login(client, THIRD).status_code == 200
+
+
+def test_not_me_lasts_7_days_and_a_later_change_replaces_it(
+    client: TestClient, db: Session, mailer: FakeMailer, clock: Clock, admin: Profile, dana: Profile
+) -> None:
+    first = changed_by_codes(client, mailer, dana)
+    token = token_of(make_link(client, admin, dana))
+    client.post("/api/email-change/code", json={"token": token, "email": THIRD})
+    body = {"token": token, "email": THIRD, "code": code_sent_to(mailer, THIRD)}
+    assert client.post("/api/email-change", json=body).status_code == 204
+    assert not_me(client, first).status_code == 400
+    second = not_me_token(mailer, NEW_CLEAN)
+    clock.now += email_change.NOT_ME_LIFETIME
+    assert not_me(client, second).status_code == 400
+    clock.now -= timedelta(minutes=10)
+    assert not_me(client, second).status_code == 204
